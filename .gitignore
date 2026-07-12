@@ -1,0 +1,14 @@
+# Local agent state — never publish these.
+.claude/
+.codex/
+codex-bridge/
+
+# General local artifacts.
+node_modules/
+*.log
+*.db
+*.sqlite
+*.sqlite3
+tmp/
+backups/
+.DS_Store

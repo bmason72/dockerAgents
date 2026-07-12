@@ -1,0 +1,117 @@
+#!/bin/bash
+# Log Claude Code in inside the agent-home volume, automating the
+# URL-extraction dance (the OAuth URL is ~400 chars and hard-wraps in the TUI,
+# so it can't be copied by hand). See DOCKER-AGENTS.md.
+#
+# Runs claude in a throwaway container under a pty, walks the onboarding/login
+# screens, prints the full OAuth URL (and copies it to the clipboard when a
+# clipboard tool is available — pbcopy/wl-copy/xclip/clip.exe; otherwise just
+# copy the printed URL). You open it in the browser, authorize, and paste the
+# code back here. Credentials land in the named volume and persist for all
+# future containers.
+#
+# Configuration (all optional, via environment variables):
+#   AGENTS_ENGINE       container engine: docker or podman (default: auto-detect)
+#   AGENTS_IMAGE        image name (default: my-claude)
+#   AGENTS_HOME_VOLUME  named volume mounted at /home/node (default: agent-home)
+set -euo pipefail
+
+ENGINE="${AGENTS_ENGINE:-}"
+if [ -z "$ENGINE" ]; then
+  if command -v docker >/dev/null 2>&1; then ENGINE=docker
+  elif command -v podman >/dev/null 2>&1; then ENGINE=podman
+  else
+    echo "Neither docker nor podman found on PATH (set AGENTS_ENGINE to override)." >&2
+    exit 1
+  fi
+fi
+
+CONTAINER=claude-login
+IMAGE="${AGENTS_IMAGE:-my-claude}"
+VOLUME="${AGENTS_HOME_VOLUME:-agent-home}"
+
+clipboard() {  # best-effort copy of stdin to the host clipboard
+  if command -v pbcopy >/dev/null 2>&1; then pbcopy
+  elif command -v wl-copy >/dev/null 2>&1; then wl-copy
+  elif command -v xclip >/dev/null 2>&1; then xclip -selection clipboard
+  elif command -v clip.exe >/dev/null 2>&1; then clip.exe
+  else cat >/dev/null; return 1
+  fi
+}
+
+cleanup() { "$ENGINE" rm -f "$CONTAINER" >/dev/null 2>&1 || true; }
+trap cleanup EXIT
+cleanup
+
+# claude under a pty (script) with stdin from a fifo we can write keys into.
+# A background sleep holds the fifo's write end open so writers don't send EOF.
+"$ENGINE" run -d --name "$CONTAINER" -e TERM=xterm-256color -v "$VOLUME":/home/node "$IMAGE" \
+  bash -c 'mkfifo /tmp/in && (sleep 3600 > /tmp/in &) && script -f -q -c "stty cols 500 rows 50; claude" /tmp/out < /tmp/in' >/dev/null
+
+send() {  # send raw keys to claude
+  "$ENGINE" exec -e KEYS="$1" "$CONTAINER" bash -c 'printf "%b" "$KEYS" > /tmp/in'
+}
+screen() {  # full session output, ANSI-stripped
+  "$ENGINE" exec "$CONTAINER" cat /tmp/out 2>/dev/null \
+    | LC_ALL=C sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/\x1b\][^\x07]*\x07//g; s/\x1b[()][B0]//g'
+}
+squash() {  # last chunk, lowercased, whitespace removed — for screen matching
+  screen | tail -c 3000 | LC_ALL=C tr -d '[:space:]' | LC_ALL=C tr 'A-Z' 'a-z'
+}
+
+echo "Waiting for claude to reach the login screen..."
+url=""
+did_theme=0; did_login=0; did_slash=0; did_trust=0
+for _ in $(seq 1 60); do
+  sleep 2
+  s=$(squash)
+  case "$s" in
+    *loginmethod*)
+      if [ "$did_login" = 0 ]; then send '\r'; did_login=1; fi ;;
+    *choosethetextstyle*)
+      if [ "$did_theme" = 0 ]; then send '\r'; did_theme=1; fi ;;
+    *trustthefiles*|*doyoutrust*)
+      if [ "$did_trust" = 0 ]; then send '\r'; did_trust=1; fi ;;
+    *forshortcuts*|*welcomeback*)
+      # already logged in / at the normal prompt: force the login flow
+      if [ "$did_slash" = 0 ]; then send '/login\r'; did_slash=1; fi ;;
+  esac
+  url=$(screen | LC_ALL=C grep -aoE 'https://[a-zA-Z0-9./?&=_%+~:-]+' | LC_ALL=C grep authorize | tail -1 || true)
+  [ -n "$url" ] && break
+done
+
+if [ -z "$url" ]; then
+  echo "Never reached the OAuth URL screen. Last screen was:" >&2
+  screen | LC_ALL=C grep -a '[A-Za-z0-9]' | tail -15 >&2
+  exit 1
+fi
+
+echo
+if printf '%s' "$url" | clipboard; then
+  echo "Open this URL in your browser (already on your clipboard):"
+else
+  echo "Open this URL in your browser:"
+fi
+echo
+echo "$url"
+echo
+read -r -p "Authorize, then paste the code shown and press Enter: " code
+[ -n "$code" ] || { echo "No code entered." >&2; exit 1; }
+send "$(printf '%s\\r' "$code")"
+
+echo "Submitting code..."
+ok=0
+for _ in $(seq 1 15); do
+  sleep 2
+  case "$(squash)" in
+    *successful*) ok=1; send '\r'; break ;;
+    *invalid*|*error*) echo "Login failed. Last screen:" >&2
+      screen | LC_ALL=C grep -a '[A-Za-z0-9]' | tail -10 >&2; exit 1 ;;
+  esac
+done
+[ "$ok" = 1 ] || { echo "Timed out waiting for login confirmation." >&2; exit 1; }
+
+echo "Login successful. Verifying with a real request..."
+"$ENGINE" rm -f "$CONTAINER" >/dev/null 2>&1
+"$ENGINE" run --rm -v "$VOLUME":/home/node "$IMAGE" claude -p 'reply with exactly: OK'
+echo "Credentials are stored in the '$VOLUME' volume and persist across containers."

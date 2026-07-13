@@ -17,7 +17,17 @@ Quick start:
 ```bash
 git clone <this repo> docker-agents && cd docker-agents
 docker build -t my-claude .
-./dockerClaudeLogin        # one-time Claude OAuth into the agent-home volume
 cd /path/to/your/project
 /path/to/docker-agents/runDocker
 ```
+
+NOTE: The recommended path to authenticate...
+*launch claude inside the docker. follow the prompts. 
+  -carefully cut and paste the URL (probably line by line) into a browser
+    on the host machine (does not need to be in the docker)
+  -follow prompts
+  -carefully cut and paste the key it gives you back into claude
+  -these credentials are saved in a persistent docker volume
+*procedure is similar for codex, but easer bc a device code flow is supported
+
+

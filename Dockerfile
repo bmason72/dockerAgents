@@ -1,7 +1,7 @@
 # Agent sandbox image: Claude Code + Codex on Node 22.
 #
-# Build (latest CLI versions):
-#   docker build -t my-claude .
+# Build (latest CLI versions), or use ./updateDocker to force an update:
+#   docker build --pull --no-cache -t my-claude .
 #
 # Reproducible build (pin the CLI versions):
 #   docker build -t my-claude \

@@ -1,0 +1,27 @@
+#!/bin/bash
+# Rebuild the agent image with the latest Node base image and CLI releases.
+# The named agent-home volume is not touched, so credentials are preserved.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+
+ENGINE="${AGENTS_ENGINE:-}"
+if [ -z "$ENGINE" ]; then
+  if command -v docker >/dev/null 2>&1; then ENGINE=docker
+  elif command -v podman >/dev/null 2>&1; then ENGINE=podman
+  else
+    echo "Neither docker nor podman found on PATH (set AGENTS_ENGINE to override)." >&2
+    exit 1
+  fi
+fi
+
+IMAGE="${AGENTS_IMAGE:-my-claude}"
+
+echo "Rebuilding '$IMAGE' with the latest Claude Code and Codex..."
+"$ENGINE" build --pull --no-cache -t "$IMAGE" "$SCRIPT_DIR"
+
+echo
+echo "Installed versions:"
+"$ENGINE" run --rm "$IMAGE" sh -c 'claude --version && codex --version'
+echo
+echo "Credentials remain in the separately managed '${AGENTS_HOME_VOLUME:-agent-home}' volume."

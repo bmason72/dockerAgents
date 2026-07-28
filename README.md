@@ -7,6 +7,7 @@ volume — never bind-mounting your host `~/.claude` or `~/.codex`.
 - **Setup and usage guide:** [DOCKER-AGENTS.md](DOCKER-AGENTS.md)
 - `Dockerfile` — Node 22 + both CLIs, runs as non-root `node`
 - `runDocker` — start a container with your current directory mounted at `/workspace`
+- `updateDocker` — rebuild with the latest Claude Code and Codex releases
 - `dockerClaudeLogin` — one-time scripted OAuth login into the volume
 - `docker-sandbox/` — seccomp profile (Docker default + unprivileged user
   namespaces) so codex's bubblewrap sandbox works, plus its generator
@@ -31,3 +32,15 @@ NOTE: The recommended path to authenticate...
 *procedure is similar for codex, but easer bc a device code flow is supported
 
 
+=======
+## Updating Claude Code and Codex
+
+From this repository, run:
+
+```bash
+./updateDocker
+```
+
+This forces a fresh image build, updates both CLIs from npm's `latest` releases,
+and prints their installed versions. Your logins are preserved because they
+live in the separate `agent-home` named volume; do not delete that volume.

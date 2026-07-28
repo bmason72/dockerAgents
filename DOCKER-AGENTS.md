@@ -93,6 +93,14 @@ docker build -t my-claude \
 
 (Podman: same commands with `podman build`.)
 
+### Updating both CLIs later
+
+Run `./updateDocker` from this directory. It rebuilds with `--pull --no-cache`
+so Docker cannot reuse the old npm-install layer, then reports both installed
+versions. Rebuilding or replacing the image does not affect authentication:
+credentials live in the separate `agent-home` named volume. Do not remove that
+volume unless you intend to sign in again.
+
 ## Step 2 — Claude auth: `./dockerClaudeLogin` (one-time)
 
 Background: the `CLAUDE_CODE_OAUTH_TOKEN` env var (from `claude setup-token`)

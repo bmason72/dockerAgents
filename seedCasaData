@@ -1,0 +1,48 @@
+#!/bin/bash
+# Seed the named agent-home volume with the host's platform-independent CASA
+# runtime data. Deliberately excludes config.py and startup.py, which can contain
+# macOS-only paths or arbitrary user startup code.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+
+ENGINE="${AGENTS_ENGINE:-}"
+if [ -z "$ENGINE" ]; then
+  if command -v docker >/dev/null 2>&1; then ENGINE=docker
+  elif command -v podman >/dev/null 2>&1; then ENGINE=podman
+  else
+    echo "Neither docker nor podman found on PATH (set AGENTS_ENGINE to override)." >&2
+    exit 1
+  fi
+fi
+
+IMAGE="${AGENTS_IMAGE:-my-claude}"
+VOLUME="${AGENTS_HOME_VOLUME:-agent-home}"
+PLATFORM="${AGENTS_PLATFORM:-linux/amd64}"
+CASA_HOME="${AGENTS_CASA_HOME:-${HOME}/.casa}"
+CASA_DATA="${CASA_HOME}/data"
+
+if [ ! -d "$CASA_DATA" ]; then
+  echo "CASA data directory not found: $CASA_DATA" >&2
+  echo "Start CASA once on the host to populate it, or skip this script." >&2
+  echo "The container will download the data once on its first CASA start." >&2
+  exit 1
+fi
+
+if ! "$ENGINE" image inspect "$IMAGE" >/dev/null 2>&1; then
+  echo "Image '$IMAGE' does not exist. Build it first with $SCRIPT_DIR/updateDocker." >&2
+  exit 1
+fi
+
+echo "Copying $(du -sh "$CASA_DATA" | awk '{print $1}') of CASA data from '$CASA_DATA'"
+echo "into '$VOLUME:/home/node/.casa/data' (existing files are updated, not deleted)..."
+
+# COPYFILE_DISABLE avoids macOS AppleDouble metadata in the tar stream. The
+# image runs extraction as uid 1000, giving the files the correct ownership.
+COPYFILE_DISABLE=1 tar -C "$CASA_HOME" -cf - data | \
+  "$ENGINE" run --platform "$PLATFORM" --rm -i \
+    -v "$VOLUME:/home/node" \
+    "$IMAGE" \
+    sh -c 'umask 077; mkdir -p "$HOME/.casa"; tar -xf - -C "$HOME/.casa"'
+
+echo "CASA runtime data is ready in the agent home volume."

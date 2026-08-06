@@ -1,46 +1,52 @@
 # docker-agents
 
-Run Claude Code and OpenAI Codex inside a Docker or Podman container,
-authenticated once via OAuth (no API keys), with credentials kept in a named
-volume — never bind-mounting your host `~/.claude` or `~/.codex`.
+Run Claude Code, OpenAI Codex, and the ALMA Pipeline edition of CASA inside a
+Docker or Podman container. Agent authentication and CASA runtime data persist
+in a named `agent-home` volume rather than being bind-mounted from the host.
 
 - **Setup and usage guide:** [DOCKER-AGENTS.md](DOCKER-AGENTS.md)
-- `Dockerfile` — Node 22 + both CLIs, runs as non-root `node`
-- `runDocker` — start a container with your current directory mounted at `/workspace`
-- `updateDocker` — rebuild with the latest Claude Code and Codex releases
-- `dockerClaudeLogin` — one-time scripted OAuth login into the volume
-- `docker-sandbox/` — seccomp profile (Docker default + unprivileged user
-  namespaces) so codex's bubblewrap sandbox works, plus its generator
-   This is needed for the claude-codex-bridge to work
+- `Dockerfile` — Node 22, both agent CLIs, and CASA 6.6.6-18 with ALMA Pipeline 2025.1.0.37
+- `updateDocker` — build the image and refresh Claude Code/Codex while reusing the CASA layer
+- `runDocker` — start the built image with the current directory at `/workspace`
+- `seedCasaData` — copy the host's `~/.casa/data` into the persistent agent home once
+- `docker-sandbox/` — seccomp profile needed by Codex's nested Linux sandbox
 
-Quick start:
+CASA's macOS application at `/Applications/CASA.app` is not copied: macOS
+binaries cannot run in a Linux container. The image contains NRAO's matching
+Linux x86-64 pipeline distribution instead, so builds and runs use
+`linux/amd64` on every host. Docker Desktop handles this through emulation on
+Apple Silicon.
 
-```bash
-git clone <this repo> docker-agents && cd docker-agents
-docker build -t my-claude .
-cd /path/to/your/project
-/path/to/docker-agents/runDocker
-```
+## Quick start
 
-NOTE: The recommended path to authenticate...
-*launch claude inside the docker. follow the prompts. 
-  -carefully cut and paste the URL (probably line by line) into a browser
-    on the host machine (does not need to be in the docker)
-  -follow prompts
-  -carefully cut and paste the key it gives you back into claude
-  -these credentials are saved in a persistent docker volume
-*procedure is similar for codex, but easer bc a device code flow is supported
-
-
-=======
-## Updating Claude Code and Codex
-
-From this repository, run:
+Build once from this repository:
 
 ```bash
 ./updateDocker
 ```
 
-This forces a fresh image build, updates both CLIs from npm's `latest` releases,
-and prints their installed versions. Your logins are preserved because they
-live in the separate `agent-home` named volume; do not delete that volume.
+Optionally seed CASA's external runtime data from the host. This copies only
+the portable `~/.casa/data` directory, not host-specific CASA configuration:
+
+```bash
+./seedCasaData
+```
+
+Then start the already-built image from any project:
+
+```bash
+cd /path/to/project
+/path/to/docker-agents/runDocker
+```
+
+Normal `runDocker` calls neither rebuild the image nor download CASA. If CASA
+data was not seeded, CASA downloads it once on first launch and keeps it in the
+`agent-home` volume.
+
+## Updating Claude Code and Codex
+
+Run `./updateDocker` again. Its fresh cache token reruns the npm installation,
+but the much larger CASA layer remains cached. Credentials and CASA data remain
+in the separate named volume. To intentionally refresh the Node base as well,
+run `AGENTS_PULL=1 ./updateDocker`; this can rebuild the CASA layer when the base
+has changed.

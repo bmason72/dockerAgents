@@ -1,6 +1,7 @@
-# Running Claude Code + Codex in Docker (no API key, OAuth only)
+# Running Claude Code + Codex + the ALMA Pipeline in Docker
 
-Goal: run `claude` and `codex` with few constraints (`--dangerously-skip-permissions`
+Goal: run `claude`, `codex`, and the CASA ALMA Pipeline with few agent
+constraints (`--dangerously-skip-permissions`
 / `--dangerously-bypass-approvals-and-sandbox`) inside a Linux container,
 authenticated with the same subscriptions used on the host — **without ever
 bind-mounting the host's `~/.claude` or `~/.codex` into the container**.
@@ -23,7 +24,10 @@ Notes:
   Docker Desktop → Settings → Resources → File sharing. On Linux (native
   docker or podman) there is no such restriction.
 - All containers started this way share one set of credentials, settings, and
-  memory: the named `agent-home` volume mounted at `/home/node`.
+  CASA runtime data: the named `agent-home` volume mounted at `/home/node`.
+- The image contains CASA 6.6.6-18 with ALMA Pipeline 2025.1.0.37. It is a
+  Linux x86-64 distribution, so the scripts select `linux/amd64`; Docker
+  Desktop emulates that architecture on Apple Silicon.
 
 ## Configuration
 
@@ -34,11 +38,14 @@ All scripts accept these optional environment variables:
 | `AGENTS_ENGINE` | auto-detect | `docker` or `podman` |
 | `AGENTS_IMAGE` | `my-claude` | image name to build/run |
 | `AGENTS_HOME_VOLUME` | `agent-home` | named volume mounted at `/home/node` |
+| `AGENTS_PLATFORM` | `linux/amd64` | image platform; current pipeline CASA requires x86-64 Linux |
+| `AGENTS_CASA_HOME` | `~/.casa` | host CASA directory read by `seedCasaData` |
+| `AGENTS_PULL` | `0` | set to `1` for `updateDocker` to refresh the Node base too (may rebuild CASA) |
 | `AGENTS_SECCOMP` | bundled profile | seccomp profile path for `runDocker`; set to `""` to use the engine default |
 
 ## Why the obvious approaches fail
 
-Three separate traps, each of which looks like a different bug:
+Four separate traps, each of which looks like a different bug:
 
 1. **Mounting `~/.claude` does not carry Claude credentials.** On macOS, Claude
    Code stores its OAuth tokens in the **Keychain**, not in `~/.claude`. There
@@ -62,46 +69,43 @@ Three separate traps, each of which looks like a different bug:
    Fix: run the container as the built-in non-root `node` user (uid 1000). Its
    home is `/home/node`, which is where the named volume gets mounted.
 
+4. **The host CASA application is not portable into Docker.**
+   `/Applications/CASA.app` contains macOS ARM or Intel binaries, while Docker
+   Desktop runs Linux containers. This image installs NRAO's corresponding
+   Linux CASA pipeline tarball. Only the platform-independent external data in
+   `~/.casa/data` is copied from the host.
+
 ## Step 1 — Build the image
-
-`Dockerfile` (in this directory):
-
-```dockerfile
-FROM node:22
-ARG CLAUDE_CODE_VERSION=latest
-ARG CODEX_VERSION=latest
-RUN npm install -g \
-    "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
-    "@openai/codex@${CODEX_VERSION}"
-USER node
-WORKDIR /workspace
-```
 
 ```bash
 cd /path/to/docker-agents
-docker build -t my-claude .
+./updateDocker
 ```
 
-By default this installs the **latest** CLI versions at build time. For
-repeatable builds, pin them:
+This downloads and installs CASA 6.6.6-18 plus ALMA Pipeline 2025.1.0.37 into
+the image, then installs the latest Claude Code and Codex releases. The initial
+CASA build is large; it is done once. Starting containers with `runDocker`
+reuses the image and performs no build or CASA installation.
+
+For a direct build, the equivalent command is:
 
 ```bash
-docker build -t my-claude \
-  --build-arg CLAUDE_CODE_VERSION=<x.y.z> \
-  --build-arg CODEX_VERSION=<x.y.z> .
+docker build --platform linux/amd64 -t my-claude .
 ```
 
 (Podman: same commands with `podman build`.)
 
 ### Updating both CLIs later
 
-Run `./updateDocker` from this directory. It rebuilds with `--pull --no-cache`
-so Docker cannot reuse the old npm-install layer, then reports both installed
-versions. Rebuilding or replacing the image does not affect authentication:
-credentials live in the separate `agent-home` named volume. Do not remove that
-volume unless you intend to sign in again.
+Run `./updateDocker` from this directory. It passes a fresh cache token to the
+CLI layer so npm resolves the current `latest` releases. CASA is installed in
+an earlier layer and stays cached unless its version/URL or the Node base image
+changes, `AGENTS_PULL=1` fetches a changed base, the build cache is cleared, or
+the build moves to a new machine.
+Rebuilding does not affect credentials or CASA runtime data because both live
+in the separate `agent-home` volume.
 
-## Step 2 — Claude auth: `./dockerClaudeLogin` (one-time)
+## Step 2 — Claude auth (one-time)
 
 Background: the `CLAUDE_CODE_OAUTH_TOKEN` env var (from `claude setup-token`)
 authenticates **non-interactive** runs (`claude -p "..."`), but the **interactive**
@@ -119,31 +123,9 @@ the TUI hard-wraps it, so terminal copy/paste truncates it (symptom:
 the tail of the URL is missing). The in-app `c to copy` doesn't help either — it
 copies to the *container's* clipboard, which the host can't see.
 
-`./dockerClaudeLogin` automates the whole dance:
-
-```bash
-cd /path/to/docker-agents
-./dockerClaudeLogin
-```
-
-It runs claude in a throwaway container attached to the `agent-home` volume,
-walks the onboarding/login screens (including `/login` if already logged in),
-extracts the **complete** OAuth URL from the pty log, and prints it — also
-copying it to the clipboard when a clipboard tool exists (`pbcopy` on macOS,
-`wl-copy`/`xclip` on Linux, `clip.exe` on WSL; otherwise copy the printed URL).
-You open it in the browser, authorize, paste the code it shows back into the
-script's prompt, and the script confirms the login with a real request.
-
-<details>
-<summary>Manual fallback (what the script automates)</summary>
-
-1. `./runDocker`, then `claude` → pick **1. Claude account with subscription**.
-2. In a second host terminal, extract the full URL from a session log. To have a
-   log, start claude as `script -f -q -c claude /workspace/login.log` instead, then:
-   `grep -aoE 'https://[a-zA-Z0-9./?&=_%+~:-]+' login.log | grep authorize | tail -1`
-3. Open in browser, authorize, copy the code, paste into the container prompt.
-4. Delete `login.log`.
-</details>
+Run `./runDocker`, start `claude`, select the Claude subscription login, and
+complete the browser flow. The resulting Linux credential file is written to
+the persistent `agent-home` volume.
 
 ## Step 3 — Codex auth: seed the named volume
 
@@ -167,7 +149,28 @@ Prerequisite: you've logged in to codex on the host at some point
 (`codex login`), so `~/.codex/auth.json` exists. If you don't use codex, skip
 this step entirely.
 
-## Step 4 — Run it
+## Step 4 — Seed CASA runtime data (one-time)
+
+CASA 6.6.4 and later keep external runtime and measures data under
+`~/.casa/data`; the pipeline tarball intentionally does not bundle it. Copy the
+already-populated, platform-independent data from the host into the named agent
+home:
+
+```bash
+cd /path/to/docker-agents
+./seedCasaData
+```
+
+The script streams `~/.casa/data` into `agent-home` and does not bind-mount it.
+It deliberately excludes `~/.casa/config.py` and `startup.py`, which may contain
+macOS paths or arbitrary user code. Existing files are updated but not deleted.
+
+If the host has no `~/.casa/data`, skip this step. The image entrypoint creates
+an empty directory and CASA downloads the required data on its first start.
+That download is also one-time because `/home/node` is the persistent named
+volume. Subsequent containers reuse it.
+
+## Step 5 — Run it
 
 `./runDocker` from the project you want to work on:
 
@@ -180,6 +183,7 @@ which runs:
 
 ```bash
 docker run -it --rm \
+  --platform linux/amd64 \
   --security-opt seccomp=/path/to/docker-agents/docker-sandbox/codex-userns-seccomp.json \
   -v agent-home:/home/node \
   -v "$(pwd)":/workspace \
@@ -198,6 +202,7 @@ Inside the container:
 ```bash
 claude --dangerously-skip-permissions
 codex --dangerously-bypass-approvals-and-sandbox   # --yolo for short
+casa --nogui
 ```
 
 One-shot (non-interactive) from the host — `runDocker` passes extra arguments
@@ -256,24 +261,21 @@ Notes:
   AppArmor (Ubuntu 23.10+ also gates unprivileged userns via
   `kernel.apparmor_restrict_unprivileged_userns`).
 
-## Updating claude / codex in the container
+## Updating Claude Code and Codex in the image
 
-The CLIs are baked into the image at build time — updating them on the host
-does nothing for the container. To update the container versions:
+The CLIs are baked into the image at build time—updating them on the host does
+nothing for the container. Refresh them with:
 
 ```bash
 cd /path/to/docker-agents
-docker build --no-cache -t my-claude .
+./updateDocker
 ```
 
-`--no-cache` matters: without it Docker reuses the cached `npm install -g`
-layer and you keep the old versions. Auth is untouched — credentials live in
-the `agent-home` volume, not the image, so no re-login after a rebuild. Check
-with:
-
-```bash
-docker run --rm my-claude bash -c 'claude --version; codex --version'
-```
+The script changes a cache token used only by the npm layer. Docker therefore
+reuses the earlier CASA pipeline layer while installing current agent CLI
+releases. A CASA re-download occurs only when its build inputs or base image
+change, the build cache is removed, or the build runs on a machine without that
+cache. Auth and CASA data are untouched in the `agent-home` volume.
 
 ## Keeping the repo publishable
 
@@ -294,8 +296,10 @@ This directory is meant to be committed to a public repo. Keep it that way:
 | `--dangerously-skip-permissions cannot be used with root/sudo privileges` | Container running as root. Rebuild the image (it must contain `USER node`) and make sure nothing overrides the user (`docker run -u ...`). |
 | `bwrap: No permissions to create a new namespace` (codex tools fail; plain chat works) | Container started without the custom seccomp profile. Start a **fresh** container via `runDocker` (it applies `docker-sandbox/codex-userns-seccomp.json`); see "The seccomp profile" above. |
 | `path is not shared from the host and is not known to Docker` | Docker Desktop only: the project, `docker-agents` directory, or another bind-mount path is outside the file-sharing roots. Add it in Docker Desktop → Settings → Resources → File sharing (and never bind-mount `~/.claude`/`~/.codex` — use the named-volume seeding instead). |
-| Interactive claude shows "Select login method" | The `agent-home` volume was deleted or not mounted. Rerun `./dockerClaudeLogin` (step 2). |
-| Browser says `Invalid OAuth Request — Missing redirect_uri parameter` | Truncated login URL (hand-copied from the wrapped TUI). Use `./dockerClaudeLogin`, which extracts the full URL. |
+| Interactive claude shows "Select login method" | The `agent-home` volume was deleted or not mounted. Repeat the container login (step 2). |
+| Browser says `Invalid OAuth Request — Missing redirect_uri parameter` | The login URL was truncated while being copied from the wrapped TUI. Capture the complete URL and repeat the login. |
 | Codex auth errors in container | Stale token in the volume. Rerun the step 3 seeding command. |
-| Old versions of claude/codex in container | Rebuild with `--no-cache` (see "Updating" above). |
+| CASA says its measures/data path is missing | Run `./seedCasaData`, or ensure `agent-home` is mounted and start CASA once so it can populate `~/.casa/data`. |
+| `exec format error` while starting CASA | The container was not run as `linux/amd64`. Use the supplied scripts and do not override `AGENTS_PLATFORM`. |
+| Old versions of Claude Code/Codex in container | Run `./updateDocker` (see "Updating" above). |
 | Permission/labeling errors on the project mount (Fedora/RHEL + podman) | SELinux blocking the bind mount. Run with `AGENTS_ENGINE=podman` and add `:z` to the workspace mount by editing `runDocker`, or relabel the project directory. |

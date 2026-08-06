@@ -1,6 +1,7 @@
 #!/bin/bash
-# Rebuild the agent image with the latest Node base image and CLI releases.
-# The named agent-home volume is not touched, so credentials are preserved.
+# Rebuild the image with current Claude Code and Codex releases. CASA is in an
+# earlier image layer, so it stays cached unless its version/URL or the base
+# image changes. The named home volume is never touched.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -16,12 +17,51 @@ if [ -z "$ENGINE" ]; then
 fi
 
 IMAGE="${AGENTS_IMAGE:-my-claude}"
+PLATFORM="${AGENTS_PLATFORM:-linux/amd64}"
+UPDATE_TOKEN="$(date -u +%Y%m%dT%H%M%SZ)"
 
-echo "Rebuilding '$IMAGE' with the latest Claude Code and Codex..."
-"$ENGINE" build --pull --no-cache -t "$IMAGE" "$SCRIPT_DIR"
+build_args=(
+  build
+  --platform "$PLATFORM"
+  --build-arg "AGENTS_CLI_UPDATE_TOKEN=$UPDATE_TOKEN"
+  -t "$IMAGE"
+)
+
+# Keep the existing Node base by default so a CLI refresh cannot invalidate the
+# large CASA layer. Set AGENTS_PULL=1 when you intentionally want a base refresh.
+case "${AGENTS_PULL:-0}" in
+  1|true|yes) build_args+=(--pull) ;;
+esac
+
+# Optional version pins and CASA source overrides. When unset, Dockerfile
+# defaults select current CLI releases and the validated ALMA pipeline release.
+for build_arg in \
+  CLAUDE_CODE_VERSION \
+  CODEX_VERSION \
+  CASA_VERSION \
+  CASA_PIPELINE_VERSION \
+  CASA_DOWNLOAD_URL
+do
+  if [ -n "${!build_arg:-}" ]; then
+    build_args+=(--build-arg "$build_arg=${!build_arg}")
+  fi
+done
+build_args+=("$SCRIPT_DIR")
+
+echo "Building '$IMAGE' for '$PLATFORM'..."
+echo "The CASA layer is reused when its inputs and the Node base image are unchanged."
+"$ENGINE" "${build_args[@]}"
 
 echo
 echo "Installed versions:"
-"$ENGINE" run --rm "$IMAGE" sh -c 'claude --version && codex --version'
+"$ENGINE" run --platform "$PLATFORM" --rm "$IMAGE" sh -c '
+  claude --version
+  codex --version
+  printf "CASA %s, ALMA Pipeline %s (%s)\n" \
+    "$CASA_VERSION" "$CASA_PIPELINE_VERSION" "$(uname -m)"
+  test -x "$(command -v casa)"
+  test -d /opt/casa/lib/py/lib/python3.10/site-packages/pipeline
+'
 echo
-echo "Credentials remain in the separately managed '${AGENTS_HOME_VOLUME:-agent-home}' volume."
+echo "Normal ./runDocker starts reuse this image and do not rebuild or download CASA."
+echo "Credentials and CASA runtime data remain in '${AGENTS_HOME_VOLUME:-agent-home}'."

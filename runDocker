@@ -3,13 +3,14 @@
 # Run from the project directory you want mounted at /workspace.
 # See DOCKER-AGENTS.md for the full setup guide.
 #
-# Claude/codex auth lives in a named volume (one-time setup:
-# ./dockerClaudeLogin and the codex seeding command in DOCKER-AGENTS.md).
+# Claude/Codex auth and CASA runtime data live in a named volume. See the
+# one-time login and `seedCasaData` steps in DOCKER-AGENTS.md.
 #
 # Configuration (all optional, via environment variables):
 #   AGENTS_ENGINE       container engine: docker or podman (default: auto-detect)
 #   AGENTS_IMAGE        image name (default: my-claude)
 #   AGENTS_HOME_VOLUME  named volume mounted at /home/node (default: agent-home)
+#   AGENTS_PLATFORM     image platform (default: linux/amd64; required by CASA)
 #   AGENTS_SECCOMP      seccomp profile path; set to the empty string to use
 #                       the engine's default profile (which blocks codex's
 #                       bubblewrap sandbox — see DOCKER-AGENTS.md)
@@ -33,13 +34,14 @@ fi
 
 IMAGE="${AGENTS_IMAGE:-my-claude}"
 VOLUME="${AGENTS_HOME_VOLUME:-agent-home}"
+PLATFORM="${AGENTS_PLATFORM:-linux/amd64}"
 # Docker's default seccomp profile plus unprivileged user namespaces, which
 # codex's bundled bubblewrap sandbox needs ("bwrap: No permissions to create
 # a new namespace" otherwise). ${VAR-default} (no colon): an explicitly empty
 # AGENTS_SECCOMP disables the flag entirely.
 SECCOMP="${AGENTS_SECCOMP-$SCRIPT_DIR/docker-sandbox/codex-userns-seccomp.json}"
 
-args=(run -it --rm)
+args=(run --platform "$PLATFORM" -it --rm)
 [ -n "$SECCOMP" ] && args+=(--security-opt "seccomp=$SECCOMP")
 args+=(-v "$VOLUME":/home/node -v "$(pwd)":/workspace "$IMAGE")
 if [ "$#" -gt 0 ]; then args+=("$@"); else args+=(bash); fi

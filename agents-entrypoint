@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+
+# /home/node is replaced by a named volume at runtime. Existing volumes created
+# before CASA was added still need this directory before CASA can initialize its
+# external data manager.
+mkdir -p "${HOME}/.casa/data"
+
+exec "$@"

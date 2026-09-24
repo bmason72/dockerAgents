@@ -10,6 +10,9 @@ in a named `agent-home` volume rather than being bind-mounted from the host.
 - `runDocker` — start the built image with the current directory at `/workspace`
 - `seedCasaData` — copy the host's `~/.casa/data` into the persistent agent home once
 - `docker-sandbox/` — seccomp profile needed by Codex's nested Linux sandbox
+- `skills/` - these should be copied to ~/.claude/skills/ and ~/.codex/skills/ respectively
+- `claude/` - merge the CLAUDE.md and agents/ there into ~/.claude
+- `codex/` - merge the CLAUDE.md and agents/ there into ~/.codex
 
 CASA's macOS application at `/Applications/CASA.app` is not copied: macOS
 binaries cannot run in a Linux container. The image contains NRAO's matching

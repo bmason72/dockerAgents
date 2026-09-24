@@ -15,6 +15,8 @@ These can be added by the user after the docker image is built and claude/codex 
 - `skills/` - these should be copied to ~/.claude/skills/ and ~/.codex/skills/ respectively
 - `claude/` - merge the CLAUDE.md and agents/ there into ~/.claude
 - `codex/` - merge the CLAUDE.md and agents/ there into ~/.codex
+In the future I (the user) should probably put all the skills in a git repo that's separate
+to be able to sync improvements.
 
 CASA's macOS application at `/Applications/CASA.app` is not copied: macOS
 binaries cannot run in a Linux container. The image contains NRAO's matching

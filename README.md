@@ -10,6 +10,8 @@ in a named `agent-home` volume rather than being bind-mounted from the host.
 - `runDocker` — start the built image with the current directory at `/workspace`
 - `seedCasaData` — copy the host's `~/.casa/data` into the persistent agent home once
 - `docker-sandbox/` — seccomp profile needed by Codex's nested Linux sandbox
+
+These can be added by the user after the docker image is built and claude/codex are spun up
 - `skills/` - these should be copied to ~/.claude/skills/ and ~/.codex/skills/ respectively
 - `claude/` - merge the CLAUDE.md and agents/ there into ~/.claude
 - `codex/` - merge the CLAUDE.md and agents/ there into ~/.codex

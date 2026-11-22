@@ -14,6 +14,19 @@ image (adds the ALMA Pipeline edition of CASA; linux/amd64 only).
 - `seedCasaData` — (CASA image) copy the host's `~/.casa/data` into the agent home once
 - `docker-sandbox/` — seccomp profile needed by Codex's nested Linux sandbox
 
+Agent configuration and skills to install by hand once the image is built and
+Claude Code/Codex have been started (they live in the persistent agent home):
+- `skills/` — copy each skill into `~/.claude/skills/` and `~/.codex/skills/`.
+  `alma-data-skill` and `radio-analyst` are git submodules tracking their own
+  repositories; the others are kept here directly.
+- `claude/` — merge `CLAUDE.md` and `agents/` into `~/.claude/`
+- `codex/` — merge `AGENTS.md` and `agents/` into `~/.codex/`
+
+Clone with `git clone --recurse-submodules`. In an existing clone, run
+`git submodule update --init` to fetch the submodule skills, or
+`git submodule update --init --remote` to move them to their latest upstream
+commits.
+
 ## Quick start
 
 Build once from this repository:

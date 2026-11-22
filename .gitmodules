@@ -1,0 +1,8 @@
+[submodule "skills/alma-data-skill"]
+	path = skills/alma-data-skill
+	url = https://github.com/bmason72/alma-data-skill.git
+	branch = main
+[submodule "skills/radio-analyst"]
+	path = skills/radio-analyst
+	url = https://github.com/skunkworks-ra/radio-analyst.git
+	branch = main

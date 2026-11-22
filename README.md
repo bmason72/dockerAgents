@@ -17,8 +17,8 @@ image (adds the ALMA Pipeline edition of CASA; linux/amd64 only).
 Agent configuration and skills to install by hand once the image is built and
 Claude Code/Codex have been started (they live in the persistent agent home):
 - `skills/` — copy each skill into `~/.claude/skills/` and `~/.codex/skills/`.
-  `alma-data-skill` and `radio-analyst` are git submodules tracking their own
-  repositories; the others are kept here directly.
+  `alma-data-skill` is a git submodule tracking its own repository; the others
+  are kept here directly.
 - `claude/` — merge `CLAUDE.md` and `agents/` into `~/.claude/`
 - `codex/` — merge `AGENTS.md` and `agents/` into `~/.codex/`
 
@@ -26,6 +26,20 @@ Clone with `git clone --recurse-submodules`. In an existing clone, run
 `git submodule update --init` to fetch the submodule skills, or
 `git submodule update --init --remote` to move them to their latest upstream
 commits.
+
+The radio-analyst skills (CASA calibration, imaging, MS simulation) ship as a
+Claude Code plugin. Install them inside the container; they persist in the
+agent home and update with `claude plugin update radio-analyst@radio-analyst`:
+
+```bash
+claude plugin marketplace add https://github.com/skunkworks-ra/radio-analyst
+claude plugin install radio-analyst@radio-analyst
+```
+
+The skills load right away. The plugin's `ms_inspect`/`ms_modify`/`ms_create`
+MCP tools also need [pixi](https://pixi.sh) on `PATH` and a linux/amd64 or
+macOS arm64 platform, so in practice the CASA image; see the
+[radio-analyst README](https://github.com/skunkworks-ra/radio-analyst#install).
 
 ## Quick start
 

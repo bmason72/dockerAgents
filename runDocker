@@ -3,21 +3,29 @@
 # Run from the project directory you want mounted at /workspace.
 # See DOCKER-AGENTS.md for the full setup guide.
 #
-# Claude/Codex auth and CASA runtime data live in a named volume. See the
-# one-time login and `seedCasaData` steps in DOCKER-AGENTS.md.
+# Claude/Codex auth, uv's Python cache and (for the CASA image) CASA data live
+# in a named volume shared by both images. See the one-time login steps in
+# DOCKER-AGENTS.md.
+#
+# Refuses to run from $HOME or / (the whole directory would be mounted
+# read-write at /workspace). Set AGENTS_ALLOW_HOME=1 to override.
 #
 # Configuration (all optional, via environment variables):
 #   AGENTS_ENGINE       container engine: docker or podman (default: auto-detect)
-#   AGENTS_IMAGE        image name (default: my-claude)
+#   AGENTS_IMAGE        plain image name (default: my-claude)
+#   AGENTS_CASA_IMAGE   CASA image name, used with --casa (default: my-claude-casa)
 #   AGENTS_HOME_VOLUME  named volume mounted at /home/node (default: agent-home)
-#   AGENTS_PLATFORM     image platform (default: linux/amd64; required by CASA)
+#   AGENTS_PLATFORM     plain image platform (default: the host's own); the
+#                       --casa image always runs as linux/amd64
+#   AGENTS_ALLOW_HOME   set to 1 to allow running from $HOME or /
 #   AGENTS_SECCOMP      seccomp profile path; set to the empty string to use
 #                       the engine's default profile (which blocks codex's
 #                       bubblewrap sandbox — see DOCKER-AGENTS.md)
 #
 # Usage:
-#   runDocker             # interactive bash in the container
-#   runDocker <command>   # run a one-shot command instead of bash
+#   runDocker                   # interactive bash in the plain image
+#   runDocker <command>         # run a one-shot command instead of bash
+#   runDocker --casa [command]  # the same, in the CASA image (linux/amd64)
 set -e
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -32,16 +40,36 @@ if [ -z "$ENGINE" ]; then
   fi
 fi
 
-IMAGE="${AGENTS_IMAGE:-my-claude}"
+if [ "${1:-}" = "--casa" ]; then
+  shift
+  IMAGE="${AGENTS_CASA_IMAGE:-my-claude-casa}"
+  PLATFORM="linux/amd64"
+else
+  IMAGE="${AGENTS_IMAGE:-my-claude}"
+  PLATFORM="${AGENTS_PLATFORM:-}"
+fi
 VOLUME="${AGENTS_HOME_VOLUME:-agent-home}"
-PLATFORM="${AGENTS_PLATFORM:-linux/amd64}"
+
+# /workspace is a read-write bind mount of the current directory; from $HOME or
+# / that would hand the agents everything in it.
+here="$(pwd -P)"
+home_real="$(cd -- "$HOME" 2>/dev/null && pwd -P || printf '%s' "$HOME")"
+if [ "${AGENTS_ALLOW_HOME:-0}" != 1 ] && { [ "$here" = "$home_real" ] || [ "$here" = / ]; }; then
+  echo "Refusing to mount '$here' at /workspace: cd into a project directory first." >&2
+  echo "(Set AGENTS_ALLOW_HOME=1 to override.)" >&2
+  exit 1
+fi
+
 # Docker's default seccomp profile plus unprivileged user namespaces, which
 # codex's bundled bubblewrap sandbox needs ("bwrap: No permissions to create
 # a new namespace" otherwise). ${VAR-default} (no colon): an explicitly empty
 # AGENTS_SECCOMP disables the flag entirely.
 SECCOMP="${AGENTS_SECCOMP-$SCRIPT_DIR/docker-sandbox/codex-userns-seccomp.json}"
 
-args=(run --platform "$PLATFORM" -it --rm)
+args=(run -i --rm)
+# Allocate a TTY only when there is one, so `runDocker <cmd>` works in scripts.
+[ -t 0 ] && [ -t 1 ] && args+=(-t)
+[ -n "$PLATFORM" ] && args+=(--platform "$PLATFORM")
 [ -n "$SECCOMP" ] && args+=(--security-opt "seccomp=$SECCOMP")
 args+=(-v "$VOLUME":/home/node -v "$(pwd)":/workspace "$IMAGE")
 if [ "$#" -gt 0 ]; then args+=("$@"); else args+=(bash); fi

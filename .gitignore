@@ -12,3 +12,22 @@ node_modules/
 tmp/
 backups/
 .DS_Store
+
+# Secrets, credentials and shell/agent history — never publish these.
+.env
+.env.*
+auth.json
+credentials.json
+.credentials.json
+.claude.json
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+*.jsonl
+.bash_history
+
+# Personal, untracked files at the repo root.
+/*mine.md
+/*Mine
+/DOCKER.md

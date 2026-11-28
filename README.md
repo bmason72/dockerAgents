@@ -94,3 +94,24 @@ Run `./updateDocker` again. Its fresh cache token reruns the npm installation.
 Credentials remain in the separate named volume. To intentionally refresh the
 Node base as well, run `AGENTS_PULL=1 ./updateDocker`. The CASA layer sits
 before the CLI layer, so it stays cached unless the base or CASA args change.
+
+## Opening wrapped OAuth login links
+
+When logging in to `agy` or `claude` inside the container, the TUI hard-wraps
+the long OAuth URL across multiple terminal lines, so pasting it directly into
+a browser often breaks or truncates it. Copy just the wrapped URL text from the
+terminal, then run one of these on the **host** to strip whitespace/line breaks
+and open the reassembled URL in your browser:
+
+```bash
+# macOS
+pbpaste | tr -d '[:space:]' | xargs open
+
+# Linux (Wayland)
+wl-paste | tr -d '[:space:]' | xargs xdg-open
+
+# Linux (X11)
+xclip -o -selection clipboard | tr -d '[:space:]' | xargs xdg-open
+```
+
+(On X11 with `xsel` instead of `xclip`, use `xsel -ob | tr -d '[:space:]' | xargs xdg-open`.)

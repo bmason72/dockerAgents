@@ -120,6 +120,22 @@ the TUI hard-wraps it, so terminal copy/paste truncates it (symptom:
 the tail of the URL is missing). The in-app `c to copy` doesn't help either — it
 copies to the *container's* clipboard, which the host can't see.
 
+Workaround on the **host**: select and copy just the wrapped URL lines from the
+terminal, then strip the embedded line breaks/whitespace and open it directly:
+
+```bash
+# macOS
+pbpaste | tr -d '[:space:]' | xargs open
+
+# Linux (Wayland)
+wl-paste | tr -d '[:space:]' | xargs xdg-open
+
+# Linux (X11)
+xclip -o -selection clipboard | tr -d '[:space:]' | xargs xdg-open
+```
+
+(On X11 with `xsel` instead of `xclip`, use `xsel -ob | tr -d '[:space:]' | xargs xdg-open`.)
+
 Run `./runDocker`, start `claude`, select the Claude subscription login, and
 complete the browser flow. The resulting Linux credential file is written to
 the persistent `agent-home` volume.
@@ -153,7 +169,8 @@ under `~/.gemini`, which is in the `agent-home` volume. The container has no
 OS keyring or browser, so use one of these:
 
 - **Sign in with a Google account:** run `agy` in the container. It prints an
-  authorization URL. Open it on the host, sign in, and paste the code it
+  authorization URL. Open it on the host (if the terminal wraps the URL, use
+  the clipboard unwrap trick from Step 2), sign in, and paste the code it
   shows back into the prompt. Whether that login outlives the container depends
   on where `agy` keeps the token without a keyring, which has not been
   verified here. If it asks you to sign in again on every start, use an API
@@ -363,7 +380,7 @@ This directory is meant to be committed to a public repo. Keep it that way:
 | `bwrap: No permissions to create a new namespace` (codex tools fail; plain chat works) | Container started without the custom seccomp profile. Start a **fresh** container via `runDocker` (it applies `docker-sandbox/codex-userns-seccomp.json`); see "The seccomp profile" above. |
 | `path is not shared from the host and is not known to Docker` | Docker Desktop only: the project, `docker-agents` directory, or another bind-mount path is outside the file-sharing roots. Add it in Docker Desktop → Settings → Resources → File sharing (and never bind-mount `~/.claude`/`~/.codex` — use the named-volume seeding instead). |
 | Interactive claude shows "Select login method" | The `agent-home` volume was deleted or not mounted. Repeat the container login (step 2). |
-| Browser says `Invalid OAuth Request — Missing redirect_uri parameter` | The login URL was truncated while being copied from the wrapped TUI. Capture the complete URL and repeat the login. |
+| Browser says `Invalid OAuth Request — Missing redirect_uri parameter` | The login URL was truncated while being copied from the wrapped TUI. Copy the full wrapped URL and open it via the clipboard unwrap command in Step 2 (e.g. `pbpaste \| tr -d '[:space:]' \| xargs open` on macOS, or `wl-paste`/`xclip` + `xdg-open` on Linux). |
 | Codex auth errors in container | Stale token in the volume. Rerun the step 3 seeding command. |
 | CASA says its measures/data path is missing | Run `./seedCasaData`, or ensure `agent-home` is mounted and start CASA once so it can populate `~/.casa/data`. |
 | `exec format error` starting CASA, or the CASA build fails the amd64 test | The CASA image must be `linux/amd64`; use `updateDocker --casa` / `runDocker --casa`. |

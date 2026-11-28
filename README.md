@@ -1,15 +1,15 @@
 # docker-agents
 
-Run Claude Code and OpenAI Codex inside a Docker or Podman container. Agent
+Run Claude Code, OpenAI Codex and the Google Antigravity CLI (`agy`) inside a Docker or Podman container. Agent
 authentication and uv's Python cache persist in a named `agent-home` volume
 rather than being bind-mounted from the host. Two images are available from one
 Dockerfile: a **plain** image (native architecture) and an optional **CASA**
 image (adds the ALMA Pipeline edition of CASA; linux/amd64 only).
 
 - **Setup and usage guide:** [DOCKER-AGENTS.md](DOCKER-AGENTS.md)
-- `Dockerfile` — multi-stage (BuildKit): Node 22, both agent CLIs, and uv (plus
+- `Dockerfile` — multi-stage (BuildKit): Node 22, the agent CLIs (Claude Code, Codex, `agy`), and uv (plus
   rg/fd/jq/sqlite3); `VARIANT=casa` adds CASA 6.6.6-18 with ALMA Pipeline 2025.1.0.37
-- `updateDocker [--casa|--all]` — build the image(s) and refresh Claude Code/Codex
+- `updateDocker [--casa|--all]` — build the image(s) and refresh the agent CLIs
 - `runDocker [--casa]` — start a built image with the current directory at `/workspace`
 - `seedCasaData` — (CASA image) copy the host's `~/.casa/data` into the agent home once
 - `docker-sandbox/` — seccomp profile needed by Codex's nested Linux sandbox

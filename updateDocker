@@ -1,5 +1,5 @@
 #!/bin/bash
-# Rebuild the agent image(s) with current Claude Code and Codex releases.
+# Rebuild the agent image(s) with current Claude Code, Codex and Antigravity CLI releases.
 # The named home volume is never touched.
 #
 # Usage:
@@ -85,6 +85,7 @@ build_image() {
   run_args+=("$image" sh -c '
     claude --version
     codex --version
+    printf "agy %s\n" "$(agy --version)"
     printf "uv %s (%s)\n" "$(uv --version | cut -d" " -f2)" "$(uname -m)"
     if [ -n "${CASA_VERSION:-}" ]; then
       printf "CASA %s, ALMA Pipeline %s\n" "$CASA_VERSION" "$CASA_PIPELINE_VERSION"

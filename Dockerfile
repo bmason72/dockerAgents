@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 #
-# Agent sandbox image: Claude Code, Codex, and uv, in two variants built from
+# Agent sandbox image: Claude Code, Codex, Antigravity CLI, and uv, in two variants built from
 # this one file (BuildKit required):
 #
 #   plain  (default)  native architecture, no CASA
@@ -48,7 +48,7 @@ RUN set -eux; \
 # ---------------------------------------------------------------------------
 FROM common AS plain
 
-LABEL org.opencontainers.image.description="Claude Code, Codex, and uv"
+LABEL org.opencontainers.image.description="Claude Code, Codex, Antigravity CLI, and uv"
 
 # ---------------------------------------------------------------------------
 # casa: common + the ALMA Pipeline edition of CASA.
@@ -63,7 +63,7 @@ ARG CASA_VERSION=6.6.6-18
 ARG CASA_PIPELINE_VERSION=2025.1.0.37
 ARG CASA_DOWNLOAD_URL=https://casa.nrao.edu/download/distro/casa-pipeline/release/linux/casa-6.6.6-18-pipeline-2025.1.0.37-py3.10.el8.tar.xz
 
-LABEL org.opencontainers.image.description="Claude Code, Codex, uv, and the ALMA Pipeline edition of CASA" \
+LABEL org.opencontainers.image.description="Claude Code, Codex, Antigravity CLI, uv, and the ALMA Pipeline edition of CASA" \
       org.opencontainers.image.casa.version="${CASA_VERSION}" \
       org.opencontainers.image.casa.pipeline.version="${CASA_PIPELINE_VERSION}"
 
@@ -129,6 +129,16 @@ RUN echo "Agent CLI update: ${AGENTS_CLI_REFRESH}"; \
     npm install -g \
         "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
         "@openai/codex@${CODEX_VERSION}"
+
+# Google Antigravity CLI (`agy`): a native binary (amd64 and arm64) from
+# Google's installer, which verifies its SHA-512 and has no version pin. Its
+# own background self-update cannot write here as `node` and would not outlive
+# the --rm container anyway; updateDocker refreshes it with this layer. Its
+# settings and login state go under ~/.gemini, in the persistent volume.
+RUN set -eux; \
+    curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir /usr/local/bin; \
+    rm -rf /root/.cache/antigravity; \
+    /usr/local/bin/agy --version
 
 ENV HOME=/home/node
 

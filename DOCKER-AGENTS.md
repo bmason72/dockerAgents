@@ -1,4 +1,4 @@
-# Running Claude Code + Codex in Docker
+# Running Claude Code + Codex (+ Antigravity CLI) in Docker
 
 Goal: run `claude` and `codex` with few agent constraints
 (`--dangerously-skip-permissions`
@@ -145,6 +145,27 @@ this command.
 Prerequisite: you've logged in to codex on the host at some point
 (`codex login`), so `~/.codex/auth.json` exists. If you don't use codex, skip
 this step entirely.
+
+## Step 3b — Antigravity CLI auth (optional)
+
+The image also carries Google's Antigravity CLI (`agy`). Its settings live
+under `~/.gemini`, which is in the `agent-home` volume. The container has no
+OS keyring or browser, so use one of these:
+
+- **Sign in with a Google account:** run `agy` in the container. It prints an
+  authorization URL. Open it on the host, sign in, and paste the code it
+  shows back into the prompt. Whether that login outlives the container depends
+  on where `agy` keeps the token without a keyring, which has not been
+  verified here. If it asks you to sign in again on every start, use an API
+  key.
+- **Gemini API key:** set `"modelProvider": "gemini"` in
+  `~/.gemini/antigravity-cli/settings.json` (inside the container) and pass
+  the key in, for example
+  `docker run ... -e GEMINI_API_KEY ...`, or `export GEMINI_API_KEY=...` in
+  the container shell. The key on its own, without `modelProvider`, has no
+  effect.
+
+Non-interactive use: `agy -p "your task here"`.
 
 ## Step 4 — Run it
 
@@ -306,7 +327,7 @@ Notes:
   AppArmor (Ubuntu 23.10+ also gates unprivileged userns via
   `kernel.apparmor_restrict_unprivileged_userns`).
 
-## Updating Claude Code and Codex in the image
+## Updating Claude Code, Codex and Antigravity in the image
 
 The CLIs are baked into the image at build time—updating them on the host does
 nothing for the container. Refresh them with:
@@ -317,7 +338,8 @@ cd /path/to/docker-agents
 ```
 
 The script changes a cache token used only by the npm layer, so it reruns the
-npm installation to fetch current agent CLI releases. Use `--casa` or `--all`
+npm installation and the Antigravity installer to fetch current agent CLI
+releases. Use `--casa` or `--all`
 to refresh the CASA image too; its CASA layer stays cached. Auth and CASA data
 are untouched in the `agent-home` volume.
 

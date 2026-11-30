@@ -106,6 +106,8 @@ and open the reassembled URL in your browser:
 ```bash
 # macOS
 pbpaste | tr -d '[:space:]' | xargs open
+# then for the other end (pasting back into the terminal)
+pbpaste | tr -d '[:space:]' | pbcopy -
 
 # Linux (Wayland)
 wl-paste | tr -d '[:space:]' | xargs xdg-open

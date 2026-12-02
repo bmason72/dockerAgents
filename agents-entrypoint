@@ -6,4 +6,10 @@ set -eu
 # external data manager.
 mkdir -p "${HOME}/.casa/data"
 
+# Link skills/configs from the read-only agent-config mount into the persistent
+# home. Idempotent; a failure must never stop the container.
+if [ -x /opt/agent-config/install.sh ]; then
+  /opt/agent-config/install.sh --quiet || echo "agent-config install failed (continuing)" >&2
+fi
+
 exec "$@"

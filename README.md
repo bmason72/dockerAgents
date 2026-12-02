@@ -22,6 +22,10 @@ Claude Code/Codex have been started (they live in the persistent agent home):
 - `claude/` — merge `CLAUDE.md` and `agents/` into `~/.claude/`
 - `codex/` — merge `AGENTS.md` and `agents/` into `~/.codex/`
 
+Note: `skills/`, `claude/` and `codex/` are moving to the separate
+`agent-config` repo (mounted at `/opt/agent-config`; see DOCKER-AGENTS.md) and
+will be removed here once that is verified. Do not remove them yet.
+
 Clone with `git clone --recurse-submodules`. In an existing clone, run
 `git submodule update --init` to fetch the submodule skills, or
 `git submodule update --init --remote` to move them to their latest upstream

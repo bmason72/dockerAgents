@@ -109,12 +109,6 @@ USER node
 RUN mkdir -p /home/node/.casa/data
 USER root
 
-# ENTRYPOINT is set here, not in `final`, so only the casa variant has one.
-# `final` is built FROM this stage and inherits it (and the plain variant never
-# sees it).
-COPY agents-entrypoint /usr/local/bin/agents-entrypoint
-ENTRYPOINT ["agents-entrypoint"]
-
 # Codex wrapper, ahead of the real /usr/local/bin/codex on PATH. Under Rosetta
 # (this amd64 image on Apple Silicon) Codex's own sandbox cannot install its
 # seccomp filter, so the wrapper probes it and, only if it is broken, runs
@@ -167,6 +161,12 @@ ENV UV_CACHE_DIR=/home/node/.cache/uv \
     UV_PYTHON_PREFERENCE=only-managed \
     UV_LINK_MODE=copy \
     UV_COMPILE_BYTECODE=1
+
+# Entrypoint for both variants, set last so changing it never invalidates the
+# CLI or CASA layers. It links agent-config (if mounted at /opt/agent-config)
+# into the persistent home and creates ~/.casa/data (harmless without CASA).
+COPY agents-entrypoint /usr/local/bin/agents-entrypoint
+ENTRYPOINT ["agents-entrypoint"]
 
 # Claude Code refuses --dangerously-skip-permissions as root. The node image's
 # built-in user is uid 1000.

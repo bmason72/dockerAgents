@@ -48,6 +48,18 @@ All scripts accept these optional environment variables:
 | `AGENTS_ALLOW_HOME` | unset | set to `1` to let `runDocker` run from `$HOME` or `/` |
 | `AGENTS_PULL` | `0` | set to `1` for `updateDocker` to refresh the Node base too (may rebuild CASA) |
 | `AGENTS_SECCOMP` | bundled profile | seccomp profile path for `runDocker`; set to `""` to use the engine default |
+| `AGENTS_CONFIG_DIR` | `../agent-config` (next to this repo) | host clone of the agent-config repo, mounted read-only at `/opt/agent-config` by `runDocker`; set to `""` to disable |
+
+## Agent config (skills, CLAUDE.md, subagents)
+
+Keep a host clone of the `agent-config` repo next to `docker-agents`
+(`../agent-config`), or point `AGENTS_CONFIG_DIR` at it. `runDocker` mounts it
+read-only at `/opt/agent-config`, and the entrypoint runs its
+`install.sh --quiet` on every start, which links the skills, `CLAUDE.md` and
+subagents into the persistent home (`~/.claude`, `~/.codex`). Edit on the host
+and commit/push there; the container cannot modify the repo. Without the mount
+(for example under `AGENTS_CONFIG_DIR=""`) the links dangle harmlessly and the
+entrypoint skips the install.
 
 ## Why the obvious approaches fail
 

@@ -1,10 +1,39 @@
 #!/bin/bash
-# Rebuild the image with current Claude Code and Codex releases. CASA is in an
-# earlier image layer, so it stays cached unless its version/URL or the base
-# image changes. The named home volume is never touched.
+# Rebuild the agent image(s) with current Claude Code, Codex and Antigravity CLI releases.
+# The named home volume is never touched.
+#
+# Usage:
+#   updateDocker          # plain image (Claude Code, Codex, uv), host-native platform
+#   updateDocker --casa   # CASA image, always linux/amd64
+#   updateDocker --all    # both
+#
+# Environment (all optional):
+#   AGENTS_IMAGE           plain image name (default: my-claude)
+#   AGENTS_CASA_IMAGE      CASA image name (default: my-claude-casa)
+#   AGENTS_PLATFORM        platform for the plain image (default: the host's own)
+#   AGENTS_PULL=1          also refresh the Node base image
+#   CLAUDE_CODE_VERSION, CODEX_VERSION, CASA_VERSION, CASA_PIPELINE_VERSION,
+#   CASA_DOWNLOAD_URL      pass through to the Dockerfile build args
+#
+# Why the CASA layer stays cached: the Dockerfile installs CASA in an earlier
+# stage than the agent CLIs. Each run passes a fresh AGENTS_CLI_REFRESH,
+# which invalidates only the npm layer after it, so the large CASA download is
+# reused unless its own inputs (version/URL args, Node base image) change.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+
+DO_PLAIN=1
+DO_CASA=0
+case "${1:-}" in
+  "")      ;;
+  --casa)  DO_PLAIN=0; DO_CASA=1 ;;
+  --all)   DO_CASA=1 ;;
+  *)
+    echo "Usage: ${0##*/} [--casa|--all]" >&2
+    exit 2
+    ;;
+esac
 
 ENGINE="${AGENTS_ENGINE:-}"
 if [ -z "$ENGINE" ]; then
@@ -16,52 +45,63 @@ if [ -z "$ENGINE" ]; then
   fi
 fi
 
-IMAGE="${AGENTS_IMAGE:-my-claude}"
-PLATFORM="${AGENTS_PLATFORM:-linux/amd64}"
 UPDATE_TOKEN="$(date -u +%Y%m%dT%H%M%SZ)"
 
-build_args=(
-  build
-  --platform "$PLATFORM"
-  --build-arg "AGENTS_CLI_UPDATE_TOKEN=$UPDATE_TOKEN"
-  -t "$IMAGE"
-)
+# build_image <variant> <image> <platform or empty>
+build_image() {
+  local variant="$1" image="$2" platform="$3" build_arg
+  local -a build_args=(
+    build
+    --build-arg "VARIANT=$variant"
+    --build-arg "AGENTS_CLI_REFRESH=$UPDATE_TOKEN"
+    -t "$image"
+  )
+  [ -n "$platform" ] && build_args+=(--platform "$platform")
 
-# Keep the existing Node base by default so a CLI refresh cannot invalidate the
-# large CASA layer. Set AGENTS_PULL=1 when you intentionally want a base refresh.
-case "${AGENTS_PULL:-0}" in
-  1|true|yes) build_args+=(--pull) ;;
-esac
+  # Keep the existing Node base by default so a CLI refresh cannot invalidate
+  # the large CASA layer. Set AGENTS_PULL=1 to intentionally refresh the base.
+  case "${AGENTS_PULL:-0}" in
+    1|true|yes) build_args+=(--pull) ;;
+  esac
 
-# Optional version pins and CASA source overrides. When unset, Dockerfile
-# defaults select current CLI releases and the validated ALMA pipeline release.
-for build_arg in \
-  CLAUDE_CODE_VERSION \
-  CODEX_VERSION \
-  CASA_VERSION \
-  CASA_PIPELINE_VERSION \
-  CASA_DOWNLOAD_URL
-do
-  if [ -n "${!build_arg:-}" ]; then
-    build_args+=(--build-arg "$build_arg=${!build_arg}")
-  fi
-done
-build_args+=("$SCRIPT_DIR")
+  # Optional version pins and CASA source overrides. When unset, Dockerfile
+  # defaults select current CLI releases and the validated ALMA pipeline.
+  local -a names=(CLAUDE_CODE_VERSION CODEX_VERSION)
+  [ "$variant" = casa ] && names+=(CASA_VERSION CASA_PIPELINE_VERSION CASA_DOWNLOAD_URL)
+  for build_arg in "${names[@]}"; do
+    if [ -n "${!build_arg:-}" ]; then
+      build_args+=(--build-arg "$build_arg=${!build_arg}")
+    fi
+  done
+  build_args+=("$SCRIPT_DIR")
 
-echo "Building '$IMAGE' for '$PLATFORM'..."
-echo "The CASA layer is reused when its inputs and the Node base image are unchanged."
-"$ENGINE" "${build_args[@]}"
+  echo "Building '$image' ($variant)${platform:+ for '$platform'}..."
+  [ "$variant" = casa ] && echo "The CASA layer is reused when its inputs and the Node base image are unchanged."
+  "$ENGINE" "${build_args[@]}"
 
-echo
-echo "Installed versions:"
-"$ENGINE" run --platform "$PLATFORM" --rm "$IMAGE" sh -c '
-  claude --version
-  codex --version
-  printf "CASA %s, ALMA Pipeline %s (%s)\n" \
-    "$CASA_VERSION" "$CASA_PIPELINE_VERSION" "$(uname -m)"
-  test -x "$(command -v casa)"
-  test -d /opt/casa/lib/py/lib/python3.10/site-packages/pipeline
-'
-echo
-echo "Normal ./runDocker starts reuse this image and do not rebuild or download CASA."
-echo "Credentials and CASA runtime data remain in '${AGENTS_HOME_VOLUME:-agent-home}'."
+  local -a run_args=(run --rm)
+  [ -n "$platform" ] && run_args+=(--platform "$platform")
+  # An explicit command replaces CMD but still goes through the CASA entrypoint.
+  run_args+=("$image" sh -c '
+    claude --version
+    codex --version
+    printf "agy %s\n" "$(agy --version)"
+    printf "uv %s (%s)\n" "$(uv --version | cut -d" " -f2)" "$(uname -m)"
+    if [ -n "${CASA_VERSION:-}" ]; then
+      printf "CASA %s, ALMA Pipeline %s\n" "$CASA_VERSION" "$CASA_PIPELINE_VERSION"
+      test -x "$(command -v casa)"
+      test -d /opt/casa/lib/py/lib/python3.10/site-packages/pipeline
+    fi
+  ')
+
+  echo
+  echo "Installed versions in '$image':"
+  "$ENGINE" "${run_args[@]}"
+  echo
+}
+
+[ "$DO_PLAIN" = 1 ] && build_image plain "${AGENTS_IMAGE:-my-claude}" "${AGENTS_PLATFORM:-}"
+[ "$DO_CASA" = 1 ] && build_image casa "${AGENTS_CASA_IMAGE:-my-claude-casa}" linux/amd64
+
+echo "Normal ./runDocker starts reuse these images and do not rebuild or download anything."
+echo "Credentials, uv's cache and CASA data remain in '${AGENTS_HOME_VOLUME:-agent-home}'."

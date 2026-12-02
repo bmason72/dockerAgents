@@ -1,0 +1,4 @@
+[submodule "skills/alma-data-skill"]
+	path = skills/alma-data-skill
+	url = https://github.com/bmason72/alma-data-skill.git
+	branch = main

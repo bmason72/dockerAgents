@@ -16,9 +16,9 @@ if [ -z "$ENGINE" ]; then
   fi
 fi
 
-IMAGE="${AGENTS_IMAGE:-my-claude}"
+IMAGE="${AGENTS_CASA_IMAGE:-my-claude-casa}"
 VOLUME="${AGENTS_HOME_VOLUME:-agent-home}"
-PLATFORM="${AGENTS_PLATFORM:-linux/amd64}"
+PLATFORM="linux/amd64"
 CASA_HOME="${AGENTS_CASA_HOME:-${HOME}/.casa}"
 CASA_DATA="${CASA_HOME}/data"
 
@@ -30,7 +30,7 @@ if [ ! -d "$CASA_DATA" ]; then
 fi
 
 if ! "$ENGINE" image inspect "$IMAGE" >/dev/null 2>&1; then
-  echo "Image '$IMAGE' does not exist. Build it first with $SCRIPT_DIR/updateDocker." >&2
+  echo "Image '$IMAGE' does not exist. Build it first with $SCRIPT_DIR/updateDocker --casa." >&2
   exit 1
 fi
 

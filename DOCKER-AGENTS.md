@@ -1,7 +1,7 @@
-# Running Claude Code + Codex + the ALMA Pipeline in Docker
+# Running Claude Code + Codex (+ Antigravity CLI) in Docker
 
-Goal: run `claude`, `codex`, and the CASA ALMA Pipeline with few agent
-constraints (`--dangerously-skip-permissions`
+Goal: run `claude` and `codex` with few agent constraints
+(`--dangerously-skip-permissions`
 / `--dangerously-bypass-approvals-and-sandbox`) inside a Linux container,
 authenticated with the same subscriptions used on the host — **without ever
 bind-mounting the host's `~/.claude` or `~/.codex` into the container**.
@@ -10,23 +10,7 @@ Credentials live in a named volume instead, seeded once.
 Works with Docker or Podman: the scripts auto-detect whichever is installed
 (override with `AGENTS_ENGINE=docker` or `AGENTS_ENGINE=podman`).
 
-For Claude Code and Codex without CASA, build and run the separate CLI image:
-
-```bash
-cd /path/to/docker-agents
-./updateDockerCli
-cd /path/to/project
-/path/to/docker-agents/runDockerCli
-```
-
-Run `./updateDockerCli` again to update both CLIs. The CLI image defaults to
-the host's native platform and uses the same `agent-home` volume and seccomp
-profile as the CASA image. Follow the authentication steps below, using
-`runDockerCli` for the Claude login and `my-claude-cli` for the Codex seeding
-command. Skip the CASA data step for this image. Set `AGENTS_HOME_VOLUME` if
-you want a separate home for either image.
-
-For the CASA image, quick reference once set up:
+Quick reference once set up:
 
 ```bash
 cd /path/to/project
@@ -39,11 +23,15 @@ Notes:
   `docker-agents` directory must be visible to the Docker daemon: check
   Docker Desktop → Settings → Resources → File sharing. On Linux (native
   docker or podman) there is no such restriction.
-- All containers started this way share one set of credentials, settings, and
-  CASA runtime data: the named `agent-home` volume mounted at `/home/node`.
-- The image contains CASA 6.6.6-18 with ALMA Pipeline 2025.1.0.37. It is a
-  Linux x86-64 distribution, so the scripts select `linux/amd64`; Docker
-  Desktop emulates that architecture on Apple Silicon.
+- All containers started this way share one set of credentials and settings:
+  the named `agent-home` volume mounted at `/home/node`.
+- Two images come from one Dockerfile: the **plain** image (default) builds and
+  runs on the host's native architecture, so on Apple Silicon it runs natively;
+  the optional **CASA** image is linux/amd64 only and emulated there. See
+  "The CASA image" below. Both use the same `agent-home` volume.
+- `runDocker` refuses to run when the current directory is `$HOME` or `/`,
+  because it is mounted read-write at `/workspace`. Set `AGENTS_ALLOW_HOME=1`
+  to override.
 
 ## Configuration
 
@@ -52,13 +40,14 @@ All scripts accept these optional environment variables:
 | Variable | Default | Meaning |
 |---|---|---|
 | `AGENTS_ENGINE` | auto-detect | `docker` or `podman` |
-| `AGENTS_IMAGE` | `my-claude` (CASA), `my-claude-cli` (CLI only) | image name to build/run |
+| `AGENTS_IMAGE` | `my-claude` | plain image name to build/run |
+| `AGENTS_CASA_IMAGE` | `my-claude-casa` | CASA image name (`--casa`) |
 | `AGENTS_HOME_VOLUME` | `agent-home` | named volume mounted at `/home/node` |
-| `AGENTS_PLATFORM` | `linux/amd64` (CASA), host native (CLI only) | image platform; current pipeline CASA requires x86-64 Linux |
+| `AGENTS_PLATFORM` | host's own | plain image platform; optional override, e.g. `linux/amd64`. The CASA image is always `linux/amd64` |
 | `AGENTS_CASA_HOME` | `~/.casa` | host CASA directory read by `seedCasaData` |
-| `AGENTS_PULL` | `0` | set to `1` for either update script to refresh the Node base too (may rebuild CASA for `updateDocker`) |
-| `AGENTS_SECCOMP` | bundled profile | seccomp profile path for either run script; set to `""` to use the engine default |
-| `CLAUDE_CODE_VERSION`, `CODEX_VERSION` | `latest` | optional npm version pins for either update script |
+| `AGENTS_ALLOW_HOME` | unset | set to `1` to let `runDocker` run from `$HOME` or `/` |
+| `AGENTS_PULL` | `0` | set to `1` for `updateDocker` to refresh the Node base too (may rebuild CASA) |
+| `AGENTS_SECCOMP` | bundled profile | seccomp profile path for `runDocker`; set to `""` to use the engine default |
 
 ## Why the obvious approaches fail
 
@@ -92,35 +81,32 @@ Four separate traps, each of which looks like a different bug:
    Linux CASA pipeline tarball. Only the platform-independent external data in
    `~/.casa/data` is copied from the host.
 
-## Step 1 — Build the CASA image
+## Step 1 — Build the image
 
 ```bash
 cd /path/to/docker-agents
 ./updateDocker
 ```
 
-This downloads and installs CASA 6.6.6-18 plus ALMA Pipeline 2025.1.0.37 into
-the image, then installs the latest Claude Code and Codex releases. The initial
-CASA build is large; it is done once. Starting containers with `runDocker`
-reuses the image and performs no build or CASA installation.
+This installs the latest Claude Code and Codex releases into the image.
+Starting containers with `runDocker` reuses the image and performs no build.
 
 For a direct build, the equivalent command is:
 
 ```bash
-docker build --platform linux/amd64 -t my-claude .
+docker build -t my-claude .
 ```
 
-(Podman: same commands with `podman build`.)
+(Podman: same commands with `podman build`.) The CASA variant is
+`docker build --platform linux/amd64 --build-arg VARIANT=casa -t my-claude-casa .`
+or `./updateDocker --casa` (`--all` builds both).
 
 ### Updating both CLIs later
 
 Run `./updateDocker` from this directory. It passes a fresh cache token to the
-CLI layer so npm resolves the current `latest` releases. CASA is installed in
-an earlier layer and stays cached unless its version/URL or the Node base image
-changes, `AGENTS_PULL=1` fetches a changed base, the build cache is cleared, or
-the build moves to a new machine.
-Rebuilding does not affect credentials or CASA runtime data because both live
-in the separate `agent-home` volume.
+CLI layer so npm resolves the current `latest` releases.
+Rebuilding does not affect credentials because they live in the separate
+`agent-home` volume.
 
 ## Step 2 — Claude auth (one-time)
 
@@ -139,6 +125,22 @@ the TUI hard-wraps it, so terminal copy/paste truncates it (symptom:
 `Invalid OAuth Request — Missing redirect_uri parameter` in the browser, because
 the tail of the URL is missing). The in-app `c to copy` doesn't help either — it
 copies to the *container's* clipboard, which the host can't see.
+
+Workaround on the **host**: select and copy just the wrapped URL lines from the
+terminal, then strip the embedded line breaks/whitespace and open it directly:
+
+```bash
+# macOS
+pbpaste | tr -d '[:space:]' | xargs open
+
+# Linux (Wayland)
+wl-paste | tr -d '[:space:]' | xargs xdg-open
+
+# Linux (X11)
+xclip -o -selection clipboard | tr -d '[:space:]' | xargs xdg-open
+```
+
+(On X11 with `xsel` instead of `xclip`, use `xsel -ob | tr -d '[:space:]' | xargs xdg-open`.)
 
 Run `./runDocker`, start `claude`, select the Claude subscription login, and
 complete the browser flow. The resulting Linux credential file is written to
@@ -166,28 +168,29 @@ Prerequisite: you've logged in to codex on the host at some point
 (`codex login`), so `~/.codex/auth.json` exists. If you don't use codex, skip
 this step entirely.
 
-## Step 4 — Seed CASA runtime data (one-time)
+## Step 3b — Antigravity CLI auth (optional)
 
-CASA 6.6.4 and later keep external runtime and measures data under
-`~/.casa/data`; the pipeline tarball intentionally does not bundle it. Copy the
-already-populated, platform-independent data from the host into the named agent
-home:
+The image also carries Google's Antigravity CLI (`agy`). Its settings live
+under `~/.gemini`, which is in the `agent-home` volume. The container has no
+OS keyring or browser, so use one of these:
 
-```bash
-cd /path/to/docker-agents
-./seedCasaData
-```
+- **Sign in with a Google account:** run `agy` in the container. It prints an
+  authorization URL. Open it on the host (if the terminal wraps the URL, use
+  the clipboard unwrap trick from Step 2), sign in, and paste the code it
+  shows back into the prompt. Whether that login outlives the container depends
+  on where `agy` keeps the token without a keyring, which has not been
+  verified here. If it asks you to sign in again on every start, use an API
+  key.
+- **Gemini API key:** set `"modelProvider": "gemini"` in
+  `~/.gemini/antigravity-cli/settings.json` (inside the container) and pass
+  the key in, for example
+  `docker run ... -e GEMINI_API_KEY ...`, or `export GEMINI_API_KEY=...` in
+  the container shell. The key on its own, without `modelProvider`, has no
+  effect.
 
-The script streams `~/.casa/data` into `agent-home` and does not bind-mount it.
-It deliberately excludes `~/.casa/config.py` and `startup.py`, which may contain
-macOS paths or arbitrary user code. Existing files are updated but not deleted.
+Non-interactive use: `agy -p "your task here"`.
 
-If the host has no `~/.casa/data`, skip this step. The image entrypoint creates
-an empty directory and CASA downloads the required data on its first start.
-That download is also one-time because `/home/node` is the persistent named
-volume. Subsequent containers reuse it.
-
-## Step 5 — Run it
+## Step 4 — Run it
 
 `./runDocker` from the project you want to work on:
 
@@ -200,7 +203,6 @@ which runs:
 
 ```bash
 docker run -it --rm \
-  --platform linux/amd64 \
   --security-opt seccomp=/path/to/docker-agents/docker-sandbox/codex-userns-seccomp.json \
   -v agent-home:/home/node \
   -v "$(pwd)":/workspace \
@@ -219,7 +221,6 @@ Inside the container:
 ```bash
 claude --dangerously-skip-permissions
 codex --dangerously-bypass-approvals-and-sandbox   # --yolo for short
-casa --nogui
 ```
 
 One-shot (non-interactive) from the host — `runDocker` passes extra arguments
@@ -231,6 +232,77 @@ cd /path/to/project
 /path/to/docker-agents/runDocker codex exec --skip-git-repo-check \
   --dangerously-bypass-approvals-and-sandbox "your task here"
 ```
+
+## Python in the container: uv
+
+The image carries the Linux build of [uv](https://docs.astral.sh/uv/) (`uv` and
+`uvx`), copied from the official `ghcr.io/astral-sh/uv` image. The host's macOS
+uv is not reused and cannot be: that binary and the interpreters under
+`~/.local/share/uv/python` are Mach-O, and bind-mounting them in produces
+`exec format error`.
+
+```bash
+cd /path/to/project
+/path/to/docker-agents/runDocker
+uv venv --python 3.13          # -> /workspace/.venv
+uv pip install -r requirements.txt
+.venv/bin/python whatever.py
+```
+
+The first `uv venv` downloads a CPython; everything after that is fast, because
+both the wheel cache and the managed interpreters live in the `agent-home`
+volume and are shared by every project and every container:
+
+| Variable | Value | Why |
+|---|---|---|
+| `UV_CACHE_DIR` | `/home/node/.cache/uv` | wheel cache, in the persistent volume |
+| `UV_PYTHON_INSTALL_DIR` | `/home/node/.local/share/uv/python` | uv-managed CPythons, downloaded once and reused forever |
+| `UV_PYTHON_PREFERENCE` | `only-managed` | uv never falls back to a system python, so a venv is never built on an interpreter that later changes or disappears |
+| `UV_LINK_MODE` | `copy` | the cache (named volume) and a project's `.venv` (bind mount) are on different filesystems, where uv's default hardlinking fails and warns |
+| `UV_COMPILE_BYTECODE` | `1` | pay `.pyc` compilation once at install time |
+
+`UV_PROJECT_ENVIRONMENT` is deliberately **not** set. This sandbox moves between
+projects at `/workspace`, and a single global venv would be clobbered on each
+switch; each project gets its own `.venv` instead.
+
+uv downloads Linux interpreters matching the container's architecture. A
+`.venv` created inside the container therefore cannot be used by the host's
+native macOS Python, and vice versa — keep container venvs out of the host's
+own workflow (a `.gitignore`d `.venv` in the project is the usual arrangement).
+
+The image also includes `rg` (ripgrep), `fd`, `jq`, and `sqlite3`.
+
+## The CASA image
+
+`./updateDocker --casa` builds `my-claude-casa`: the plain image plus CASA
+6.6.6-18 with ALMA Pipeline 2025.1.0.37 (NRAO's Linux x86-64 pipeline tarball,
+installed in `/opt/casa`). The macOS `/Applications/CASA.app` cannot be used in
+a Linux container, so only the platform-independent data in `~/.casa/data` is
+copied from the host.
+
+- **amd64 only, emulated on Apple Silicon.** Scripts force `linux/amd64` for
+  this image. Expect slower builds and runs than the native plain image. In
+  Docker Desktop, enabling "Use Rosetta for x86_64/amd64 emulation" speeds this
+  up considerably. On x86-64 Linux hosts it runs natively.
+- **Build args:** `CASA_VERSION`, `CASA_PIPELINE_VERSION`, `CASA_DOWNLOAD_URL`
+  (passed through by `updateDocker` when set in the environment).
+- **Layer caching:** CASA is installed before the CLI layer, so
+  `./updateDocker --casa` re-downloads it only if those args or the Node base
+  change (`AGENTS_PULL=1`), the build cache is cleared, or the build moves
+  machines.
+- **Runtime data, one-time:** CASA 6.6.4+ keeps external data under
+  `~/.casa/data`; the tarball does not bundle it. Run `./seedCasaData` to
+  stream the host's `~/.casa/data` into `agent-home` (no bind mount;
+  `config.py` and `startup.py` are deliberately excluded because they may hold
+  macOS paths or user code). Existing files are updated, not deleted. If the
+  host has none, skip it: the entrypoint creates an empty directory and CASA
+  downloads the data once on first start.
+- **Run:** `runDocker --casa`, then `casa --nogui` inside.
+- **Shared volume, separate architectures.** Both images mount the same
+  `agent-home`, so credentials are shared. A project `.venv` created under one
+  architecture (arm64 plain vs amd64 CASA) will not run in the other; recreate
+  it with `uv venv`. uv's cache and interpreters are keyed by platform and
+  coexist in the volume.
 
 ## The seccomp profile (codex's sandbox inside the container)
 
@@ -251,7 +323,7 @@ is that container processes may create user namespaces (the usual userns
 kernel-attack-surface trade-off), which is a much better trade than running
 codex with the sandbox disabled.
 
-`runDocker` and `runDockerCli` apply the profile by default. To regenerate it (e.g. after moby
+`runDocker` applies the profile by default. To regenerate it (e.g. after moby
 updates its default profile): `python3 docker-sandbox/make-codex-seccomp.py
 docker-sandbox/moby-default-seccomp.json`, or run it with no argument to fetch
 the current moby default from GitHub. `moby-default-seccomp.json` is a pinned
@@ -278,22 +350,21 @@ Notes:
   AppArmor (Ubuntu 23.10+ also gates unprivileged userns via
   `kernel.apparmor_restrict_unprivileged_userns`).
 
-## Updating Claude Code and Codex in the image
+## Updating Claude Code, Codex and Antigravity in the image
 
-The CLIs are baked into each image at build time—updating them on the host does
-nothing for the container. Refresh the CLI-only image with `./updateDockerCli`.
-To refresh the CASA image, run:
+The CLIs are baked into the image at build time—updating them on the host does
+nothing for the container. Refresh them with:
 
 ```bash
 cd /path/to/docker-agents
 ./updateDocker
 ```
 
-The script changes a cache token used only by the npm layer. Docker therefore
-reuses the earlier CASA pipeline layer while installing current agent CLI
-releases. A CASA re-download occurs only when its build inputs or base image
-change, the build cache is removed, or the build runs on a machine without that
-cache. Auth and CASA data are untouched in the `agent-home` volume.
+The script changes a cache token used only by the npm layer, so it reruns the
+npm installation and the Antigravity installer to fetch current agent CLI
+releases. Use `--casa` or `--all`
+to refresh the CASA image too; its CASA layer stays cached. Auth and CASA data
+are untouched in the `agent-home` volume.
 
 ## Keeping the repo publishable
 
@@ -315,9 +386,10 @@ This directory is meant to be committed to a public repo. Keep it that way:
 | `bwrap: No permissions to create a new namespace` (codex tools fail; plain chat works) | Container started without the custom seccomp profile. Start a **fresh** container via `runDocker` (it applies `docker-sandbox/codex-userns-seccomp.json`); see "The seccomp profile" above. |
 | `path is not shared from the host and is not known to Docker` | Docker Desktop only: the project, `docker-agents` directory, or another bind-mount path is outside the file-sharing roots. Add it in Docker Desktop → Settings → Resources → File sharing (and never bind-mount `~/.claude`/`~/.codex` — use the named-volume seeding instead). |
 | Interactive claude shows "Select login method" | The `agent-home` volume was deleted or not mounted. Repeat the container login (step 2). |
-| Browser says `Invalid OAuth Request — Missing redirect_uri parameter` | The login URL was truncated while being copied from the wrapped TUI. Capture the complete URL and repeat the login. |
+| Browser says `Invalid OAuth Request — Missing redirect_uri parameter` | The login URL was truncated while being copied from the wrapped TUI. Copy the full wrapped URL and open it via the clipboard unwrap command in Step 2 (e.g. `pbpaste \| tr -d '[:space:]' \| xargs open` on macOS, or `wl-paste`/`xclip` + `xdg-open` on Linux). |
 | Codex auth errors in container | Stale token in the volume. Rerun the step 3 seeding command. |
 | CASA says its measures/data path is missing | Run `./seedCasaData`, or ensure `agent-home` is mounted and start CASA once so it can populate `~/.casa/data`. |
-| `exec format error` while starting CASA | The container was not run as `linux/amd64`. Use the supplied scripts and do not override `AGENTS_PLATFORM`. |
+| `exec format error` starting CASA, or the CASA build fails the amd64 test | The CASA image must be `linux/amd64`; use `updateDocker --casa` / `runDocker --casa`. |
+| `Refusing to mount ... at /workspace` | `runDocker` was started from `$HOME` or `/`. `cd` into a project, or set `AGENTS_ALLOW_HOME=1`. |
 | Old versions of Claude Code/Codex in container | Run `./updateDocker` (see "Updating" above). |
 | Permission/labeling errors on the project mount (Fedora/RHEL + podman) | SELinux blocking the bind mount. Run with `AGENTS_ENGINE=podman` and add `:z` to the workspace mount by editing `runDocker`, or relabel the project directory. |

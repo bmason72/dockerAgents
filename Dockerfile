@@ -1,27 +1,80 @@
-# Agent sandbox image: Claude Code + Codex + the ALMA Pipeline edition of CASA.
+# syntax=docker/dockerfile:1
 #
-# CASA's Linux pipeline distribution is x86-64 only. Build with
-# `./updateDocker`, which selects linux/amd64 even on Apple Silicon.
-FROM node:22-bookworm
+# Agent sandbox image: Claude Code, Codex, Antigravity CLI, and uv, in two variants built from
+# this one file (BuildKit required):
+#
+#   plain  (default)  native architecture, no CASA
+#   casa              adds the ALMA Pipeline edition of CASA; linux/amd64 only
+#
+# Build with `./updateDocker` (plain), `./updateDocker --casa`, or
+# `./updateDocker --all`. By hand: `docker build --build-arg VARIANT=casa ...`.
+
+# Which variant the final stage extends: plain or casa.
+ARG VARIANT=plain
+# uv release copied into the image. A COPY --from cannot take an ARG directly,
+# so the `uvsrc` stage below does.
+ARG UV_VERSION=0.13.9
+
+FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uvsrc
+
+# ---------------------------------------------------------------------------
+# common: tools shared by both variants.
+# ---------------------------------------------------------------------------
+FROM node:22-bookworm AS common
+
+# Linux uv + uvx, copied straight from the official image: no curl, no install
+# script. A macOS host's uv cannot be reused — it and its managed interpreters
+# are Mach-O binaries and fail here with "exec format error".
+COPY --from=uvsrc /uv /uvx /usr/local/bin/
+
+# Command-line tools an agent reaches for. Ahead of the CLI layer below, which
+# updateDocker invalidates on every run.
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        fd-find \
+        imagemagick \
+        jq \
+        poppler-utils \
+        ripgrep \
+        sqlite3; \
+    ln -s /usr/bin/fdfind /usr/local/bin/fd; \
+    rm -rf /var/lib/apt/lists/*
+
+# ---------------------------------------------------------------------------
+# plain: nothing beyond common.
+# ---------------------------------------------------------------------------
+FROM common AS plain
+
+LABEL org.opencontainers.image.description="Claude Code, Codex, Antigravity CLI, and uv"
+
+# ---------------------------------------------------------------------------
+# casa: common + the ALMA Pipeline edition of CASA.
+#
+# CASA's Linux pipeline distribution is x86-64 only, so this stage fails on any
+# other architecture. updateDocker --casa selects linux/amd64 even on Apple
+# Silicon (emulated there).
+# ---------------------------------------------------------------------------
+FROM common AS casa
 
 ARG CASA_VERSION=6.6.6-18
 ARG CASA_PIPELINE_VERSION=2025.1.0.37
 ARG CASA_DOWNLOAD_URL=https://casa.nrao.edu/download/distro/casa-pipeline/release/linux/casa-6.6.6-18-pipeline-2025.1.0.37-py3.10.el8.tar.xz
 
-LABEL org.opencontainers.image.description="Claude Code, Codex, and the ALMA Pipeline edition of CASA" \
+LABEL org.opencontainers.image.description="Claude Code, Codex, Antigravity CLI, uv, and the ALMA Pipeline edition of CASA" \
       org.opencontainers.image.casa.version="${CASA_VERSION}" \
       org.opencontainers.image.casa.pipeline.version="${CASA_PIPELINE_VERSION}"
 
-# Install CASA before the frequently changing agent CLIs. updateDocker busts
-# only the later CLI layer, so this large download remains in Docker's layer
-# cache and is never repeated merely because Codex or Claude Code was updated.
+# Install CASA before the frequently changing agent CLIs (the final stage).
+# updateDocker busts only that later layer, so this large download remains in
+# Docker's layer cache and is never repeated merely because Codex or Claude
+# Code was updated.
 RUN set -eux; \
     test "$(dpkg --print-architecture)" = amd64; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
-        ca-certificates \
-        curl \
-        imagemagick \
         libcanberra-gtk3-module \
         libfontconfig1 \
         libfuse2 \
@@ -33,7 +86,6 @@ RUN set -eux; \
         libxext6 \
         libxrender1 \
         perl \
-        poppler-utils \
         xvfb \
         xz-utils; \
     rm -rf /var/lib/apt/lists/*; \
@@ -47,27 +99,69 @@ RUN set -eux; \
     ln -s /opt/casa/bin/casa /usr/local/bin/casa; \
     rm -f "/tmp/${casa_archive}" "/tmp/${casa_archive}.md5"
 
+ENV APPIMAGE_EXTRACT_AND_RUN=1 \
+    CASA_PIPELINE_VERSION="${CASA_PIPELINE_VERSION}" \
+    CASA_VERSION="${CASA_VERSION}"
+
+# Useful when Docker initializes a brand-new named volume from /home/node. The
+# entrypoint also creates it, for volumes that predate CASA.
+USER node
+RUN mkdir -p /home/node/.casa/data
+USER root
+
+# ENTRYPOINT is set here, not in `final`, so only the casa variant has one.
+# `final` is built FROM this stage and inherits it (and the plain variant never
+# sees it).
+COPY agents-entrypoint /usr/local/bin/agents-entrypoint
+ENTRYPOINT ["agents-entrypoint"]
+
+# ---------------------------------------------------------------------------
+# final: the selected variant plus the agent CLIs. Last, so a CLI refresh never
+# re-runs anything above it (in particular the CASA download).
+# ---------------------------------------------------------------------------
+FROM ${VARIANT} AS final
+
 ARG CLAUDE_CODE_VERSION=latest
 ARG CODEX_VERSION=latest
 # updateDocker gives this argument a fresh value to invalidate only this layer.
-ARG AGENTS_CLI_UPDATE_TOKEN=manual-build
-RUN echo "Agent CLI update: ${AGENTS_CLI_UPDATE_TOKEN}"; \
+ARG AGENTS_CLI_REFRESH=manual-build
+RUN echo "Agent CLI update: ${AGENTS_CLI_REFRESH}"; \
     npm install -g \
         "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
         "@openai/codex@${CODEX_VERSION}"
 
-ENV APPIMAGE_EXTRACT_AND_RUN=1 \
-    CASA_PIPELINE_VERSION="${CASA_PIPELINE_VERSION}" \
-    CASA_VERSION="${CASA_VERSION}" \
-    HOME=/home/node
+# Google Antigravity CLI (`agy`): a native binary (amd64 and arm64) from
+# Google's installer, which verifies its SHA-512 and has no version pin. Its
+# own background self-update cannot write here as `node` and would not outlive
+# the --rm container anyway; updateDocker refreshes it with this layer. Its
+# settings and login state go under ~/.gemini, in the persistent volume.
+RUN set -eux; \
+    curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir /usr/local/bin; \
+    rm -rf /root/.cache/antigravity; \
+    /usr/local/bin/agy --version
 
-COPY agents-entrypoint /usr/local/bin/agents-entrypoint
+ENV HOME=/home/node
+
+# uv keeps its wheel cache and its managed CPythons under /home/node, which is
+# the persistent named volume, so both survive container restarts and image
+# rebuilds and are shared by every project mounted at /workspace.
+#   UV_PYTHON_PREFERENCE=only-managed  never fall back to a system python, so a
+#                                      venv is never built on an interpreter
+#                                      that later changes or disappears
+#   UV_LINK_MODE=copy                  the cache (named volume) and a project's
+#                                      .venv (bind mount) are on different
+#                                      filesystems, so uv's default hardlinking
+#                                      fails and warns
+# UV_PROJECT_ENVIRONMENT is deliberately left unset: this sandbox moves between
+# projects at /workspace, and each one gets its own .venv there.
+ENV UV_CACHE_DIR=/home/node/.cache/uv \
+    UV_PYTHON_INSTALL_DIR=/home/node/.local/share/uv/python \
+    UV_PYTHON_PREFERENCE=only-managed \
+    UV_LINK_MODE=copy \
+    UV_COMPILE_BYTECODE=1
 
 # Claude Code refuses --dangerously-skip-permissions as root. The node image's
-# built-in user is uid 1000. The directory is also useful when Docker initializes
-# a brand-new named volume from /home/node.
+# built-in user is uid 1000.
 USER node
-RUN mkdir -p /home/node/.casa/data
 WORKDIR /workspace
-ENTRYPOINT ["agents-entrypoint"]
 CMD ["bash"]

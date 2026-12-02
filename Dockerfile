@@ -43,6 +43,28 @@ RUN set -eux; \
     ln -s /usr/bin/fdfind /usr/local/bin/fd; \
     rm -rf /var/lib/apt/lists/*
 
+# gitleaks (pinned, checksum-verified) and an image-wide git pre-commit hook
+# that scans staged changes in every repo, then chains to the repo's own
+# .git/hooks/pre-commit. Bump GITLEAKS_VERSION and both sums together
+# (sums from the release's gitleaks_<ver>_checksums.txt).
+ARG GITLEAKS_VERSION=8.30.1
+ARG GITLEAKS_SHA256_X64=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+ARG GITLEAKS_SHA256_ARM64=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
+RUN set -eux; \
+    case "$(dpkg --print-architecture)" in \
+        amd64) a=x64;   sum="$GITLEAKS_SHA256_X64" ;; \
+        arm64) a=arm64; sum="$GITLEAKS_SHA256_ARM64" ;; \
+        *) echo "no gitleaks build for this arch" >&2; exit 1 ;; \
+    esac; \
+    f="gitleaks_${GITLEAKS_VERSION}_linux_${a}.tar.gz"; \
+    curl -fsSL -o "/tmp/$f" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$f"; \
+    echo "$sum  /tmp/$f" | sha256sum -c -; \
+    tar -xzf "/tmp/$f" -C /usr/local/bin gitleaks; \
+    rm -f "/tmp/$f"; \
+    gitleaks version
+COPY git-hooks/ /opt/agents/git-hooks/
+RUN git config --system core.hooksPath /opt/agents/git-hooks
+
 # ---------------------------------------------------------------------------
 # plain: nothing beyond common.
 # ---------------------------------------------------------------------------
@@ -143,6 +165,9 @@ RUN set -eux; \
     /usr/local/bin/agy --version
 
 ENV HOME=/home/node
+# agent-config's `install.sh --with-bridge` links agent_bridge.sh etc. into
+# ~/.local/bin (in the agent-home volume); put it on PATH for every shell.
+ENV PATH=/home/node/.local/bin:${PATH}
 
 # uv keeps its wheel cache and its managed CPythons under /home/node, which is
 # the persistent named volume, so both survive container restarts and image

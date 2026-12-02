@@ -415,6 +415,13 @@ This directory is meant to be committed to a public repo. Keep it that way:
 - Never commit `.claude/` or `.codex/` directories (the `.gitignore` here
   covers both) — even `settings.local.json` files without tokens contain
   machine-specific paths, command approvals, and history.
+- The image has gitleaks and a system-wide pre-commit hook
+  (`git-hooks/pre-commit`, via `core.hooksPath` in `/etc/gitconfig`): every
+  commit made in the container is scanned and blocked on a finding. Because
+  `core.hooksPath` hides `.git/hooks`, the hook chains to the repo's own
+  `.git/hooks/pre-commit`; `pre-commit install` refuses while it is set, so
+  run `pre-commit` hooks on the host. Bypass a false positive with a
+  `.gitleaksignore` entry (or `--no-verify`).
 - Credentials only ever live in the `agent-home` **volume**, which is engine
   state on each machine, never in this repo or the image.
 - If you add docs or scripts, use placeholder paths (`/path/to/project`), not

@@ -1,6 +1,6 @@
 # agent_bridge.sh — high-level build spec
 
-Status: draft, 2026-12-02. To be developed separately from docker-agents.
+Status: draft, 2026-12-02. Developed in agent-config (`bridge/`); see agent-config/docs/plans/PLAN.md Phase B.
 
 ## Goal
 
@@ -82,8 +82,8 @@ Presets, so CLAUDE.md / AGENTS.md can say "use astra_seer" without spelling
 out flags. Initial set (from the user's existing conventions):
 
 - `astra_seer`: high-capability independent opinion (codex, top model, high effort, consult)
-- `luna_worker`: well-specified implementation (codex, mid model, build)
-- `terra_worker`: cheap exploration/mechanical work (codex, small model)
+- `terra_worker`: well-specified implementation (codex, mid model, build; like sonnet)
+- `luna_worker`: cheap exploration/mechanical work (codex, small model; like haiku)
 - Add agy and claude roles once the agy spike is done.
 
 A role only provides defaults. Explicit flags override it.
@@ -118,13 +118,15 @@ A role only provides defaults. Explicit flags override it.
 
 ## Caller integration
 
-- `claude/CLAUDE.md` and `codex/AGENTS.md`: one short paragraph each on when
+- agent-config `claude/CLAUDE.md` and `codex/AGENTS.md`: one short paragraph each on when
   to use which role, with the instruction "run in background; read stdout only".
 - Optionally a Claude Code subagent (or skill) wrapping the bridge, so Claude
   delegates with `Agent(subagent_type=...)` instead of building Bash calls.
-- Install location: inside the image (`/opt/agents/bin/agent_bridge.sh`) rather
-  than copied into each project, so every project gets the same version. State
-  stays per project in `<repo>/tmp/agent-bridge/`.
+- Install location: `agent-config/bridge/`, linked onto `PATH` by
+  `install.sh --with-bridge` (in the container, from the read-only
+  `/opt/agent-config` mount), rather than copied into each project, so every
+  project gets the same version. State stays per project in
+  `<repo>/tmp/agent-bridge/`. (Decided 2026-12-02; supersedes "inside the image".)
 
 ## Acceptance tests (doctor.sh plus a small test script)
 

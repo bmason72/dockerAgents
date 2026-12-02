@@ -5,6 +5,7 @@ Docker or Podman container. Agent authentication and CASA runtime data persist
 in a named `agent-home` volume rather than being bind-mounted from the host.
 
 - **Setup and usage guide:** [DOCKER-AGENTS.md](DOCKER-AGENTS.md)
+- `Dockerfile.cli`, `updateDockerCli`, `runDockerCli` — a separate Claude Code and Codex image without CASA
 - `Dockerfile` — Node 22, both agent CLIs, and CASA 6.6.6-18 with ALMA Pipeline 2025.1.0.37
 - `updateDocker` — build the image and refresh Claude Code/Codex while reusing the CASA layer
 - `runDocker` — start the built image with the current directory at `/workspace`
@@ -24,7 +25,23 @@ Linux x86-64 pipeline distribution instead, so builds and runs use
 `linux/amd64` on every host. Docker Desktop handles this through emulation on
 Apple Silicon.
 
-## Quick start
+## Quick start: Claude Code and Codex
+
+Build the CLI-only image and start it from a project directory:
+
+```bash
+cd /path/to/docker-agents
+./updateDockerCli
+cd /path/to/project
+/path/to/docker-agents/runDockerCli
+```
+
+Run `./updateDockerCli` again to refresh the CLIs. This image uses the host's
+native platform by default and shares the persistent `agent-home` volume with
+the CASA image. See [DOCKER-AGENTS.md](DOCKER-AGENTS.md) for authentication and
+configuration.
+
+## Quick start: with CASA
 
 Build once from this repository:
 

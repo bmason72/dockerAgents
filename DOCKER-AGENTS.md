@@ -10,7 +10,23 @@ Credentials live in a named volume instead, seeded once.
 Works with Docker or Podman: the scripts auto-detect whichever is installed
 (override with `AGENTS_ENGINE=docker` or `AGENTS_ENGINE=podman`).
 
-Quick reference once set up:
+For Claude Code and Codex without CASA, build and run the separate CLI image:
+
+```bash
+cd /path/to/docker-agents
+./updateDockerCli
+cd /path/to/project
+/path/to/docker-agents/runDockerCli
+```
+
+Run `./updateDockerCli` again to update both CLIs. The CLI image defaults to
+the host's native platform and uses the same `agent-home` volume and seccomp
+profile as the CASA image. Follow the authentication steps below, using
+`runDockerCli` for the Claude login and `my-claude-cli` for the Codex seeding
+command. Skip the CASA data step for this image. Set `AGENTS_HOME_VOLUME` if
+you want a separate home for either image.
+
+For the CASA image, quick reference once set up:
 
 ```bash
 cd /path/to/project
@@ -36,12 +52,13 @@ All scripts accept these optional environment variables:
 | Variable | Default | Meaning |
 |---|---|---|
 | `AGENTS_ENGINE` | auto-detect | `docker` or `podman` |
-| `AGENTS_IMAGE` | `my-claude` | image name to build/run |
+| `AGENTS_IMAGE` | `my-claude` (CASA), `my-claude-cli` (CLI only) | image name to build/run |
 | `AGENTS_HOME_VOLUME` | `agent-home` | named volume mounted at `/home/node` |
-| `AGENTS_PLATFORM` | `linux/amd64` | image platform; current pipeline CASA requires x86-64 Linux |
+| `AGENTS_PLATFORM` | `linux/amd64` (CASA), host native (CLI only) | image platform; current pipeline CASA requires x86-64 Linux |
 | `AGENTS_CASA_HOME` | `~/.casa` | host CASA directory read by `seedCasaData` |
-| `AGENTS_PULL` | `0` | set to `1` for `updateDocker` to refresh the Node base too (may rebuild CASA) |
-| `AGENTS_SECCOMP` | bundled profile | seccomp profile path for `runDocker`; set to `""` to use the engine default |
+| `AGENTS_PULL` | `0` | set to `1` for either update script to refresh the Node base too (may rebuild CASA for `updateDocker`) |
+| `AGENTS_SECCOMP` | bundled profile | seccomp profile path for either run script; set to `""` to use the engine default |
+| `CLAUDE_CODE_VERSION`, `CODEX_VERSION` | `latest` | optional npm version pins for either update script |
 
 ## Why the obvious approaches fail
 
@@ -75,7 +92,7 @@ Four separate traps, each of which looks like a different bug:
    Linux CASA pipeline tarball. Only the platform-independent external data in
    `~/.casa/data` is copied from the host.
 
-## Step 1 — Build the image
+## Step 1 — Build the CASA image
 
 ```bash
 cd /path/to/docker-agents
@@ -234,7 +251,7 @@ is that container processes may create user namespaces (the usual userns
 kernel-attack-surface trade-off), which is a much better trade than running
 codex with the sandbox disabled.
 
-`runDocker` applies the profile by default. To regenerate it (e.g. after moby
+`runDocker` and `runDockerCli` apply the profile by default. To regenerate it (e.g. after moby
 updates its default profile): `python3 docker-sandbox/make-codex-seccomp.py
 docker-sandbox/moby-default-seccomp.json`, or run it with no argument to fetch
 the current moby default from GitHub. `moby-default-seccomp.json` is a pinned
@@ -263,8 +280,9 @@ Notes:
 
 ## Updating Claude Code and Codex in the image
 
-The CLIs are baked into the image at build time—updating them on the host does
-nothing for the container. Refresh them with:
+The CLIs are baked into each image at build time—updating them on the host does
+nothing for the container. Refresh the CLI-only image with `./updateDockerCli`.
+To refresh the CASA image, run:
 
 ```bash
 cd /path/to/docker-agents

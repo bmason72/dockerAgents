@@ -21,6 +21,9 @@
 #   AGENTS_SECCOMP      seccomp profile path; set to the empty string to use
 #                       the engine's default profile (which blocks codex's
 #                       bubblewrap sandbox — see DOCKER-AGENTS.md)
+#   AGENTS_UNMASK_PROC  1 (default) unmasks /proc so agy's terminal sandbox can
+#                       mount its own procfs; 0 keeps the engine's masking
+#                       (agy then retries every command unsandboxed, slowly)
 #   AGENTS_CONFIG_DIR   host clone of the agent-config repo, mounted read-only
 #                       at /opt/agent-config (default: ../agent-config next to
 #                       this script); set to the empty string to disable
@@ -69,6 +72,19 @@ fi
 # AGENTS_SECCOMP disables the flag entirely.
 SECCOMP="${AGENTS_SECCOMP-$SCRIPT_DIR/docker-sandbox/codex-userns-seccomp.json}"
 
+# agy runs each shell command in its own sandbox (user + pid namespaces), which
+# mounts a fresh procfs. The kernel refuses that ("sbox: mount proc: operation
+# not permitted") while the engine's masked/read-only /proc paths are overmounted,
+# so every command fails and agy retries it unsandboxed after a slow extra model
+# turn (30-60 s under Rosetta). Unmasking /proc fixes it. SECURITY: this exposes
+# the normally-masked kernel-wide /proc files (kcore, sysrq-trigger, /proc/sys,
+# timer_list ...) of the engine's VM to the container. The agent runs as non-root
+# with no capabilities, so the harmful ones are unusable; some VM-wide kernel
+# info becomes readable. Do not combine with root or added capabilities.
+# Docker spells it systempaths=unconfined, Podman unmask=ALL. Approved by the
+# user 2026-12-02 (no supported way to disable agy's terminal sandbox exists).
+UNMASK_PROC="${AGENTS_UNMASK_PROC:-1}"
+
 # agent-config repo (skills, CLAUDE.md, subagents), mounted read-only; the
 # entrypoint runs its install.sh. Empty AGENTS_CONFIG_DIR disables the mount.
 CONFIG_DIR="${AGENTS_CONFIG_DIR-$SCRIPT_DIR/../agent-config}"
@@ -86,6 +102,12 @@ args=(run -i --rm)
 [ -t 0 ] && [ -t 1 ] && args+=(-t)
 [ -n "$PLATFORM" ] && args+=(--platform "$PLATFORM")
 [ -n "$SECCOMP" ] && args+=(--security-opt "seccomp=$SECCOMP")
+if [ "$UNMASK_PROC" = 1 ]; then
+  case "$(basename -- "$ENGINE")" in
+    podman*) args+=(--security-opt unmask=ALL) ;;
+    *)       args+=(--security-opt systempaths=unconfined) ;;
+  esac
+fi
 [ -n "$CONFIG_ABS" ] && args+=(-v "$CONFIG_ABS":/opt/agent-config:ro)
 args+=(-v "$VOLUME":/home/node -v "$(pwd)":/workspace "$IMAGE")
 if [ "$#" -gt 0 ]; then args+=("$@"); else args+=(bash); fi

@@ -48,6 +48,7 @@ All scripts accept these optional environment variables:
 | `AGENTS_ALLOW_HOME` | unset | set to `1` to let `runDocker` run from `$HOME` or `/` |
 | `AGENTS_PULL` | `0` | set to `1` for `updateDocker` to refresh the Node base too (may rebuild CASA) |
 | `AGENTS_SECCOMP` | bundled profile | seccomp profile path for `runDocker`; set to `""` to use the engine default |
+| `AGENTS_UNMASK_PROC` | `1` | unmask `/proc` (`systempaths=unconfined`, Podman `unmask=ALL`) so agy's terminal sandbox can mount its procfs; `0` keeps the masking, and agy then retries each command unsandboxed (slow). Exposes kernel-wide `/proc` files of the engine VM; safe only because the agent is non-root with no capabilities |
 | `AGENTS_CONFIG_DIR` | `../agent-config` (next to this repo) | host clone of the agent-config repo, mounted read-only at `/opt/agent-config` by `runDocker`; set to `""` to disable |
 
 ## Agent config (skills, CLAUDE.md, subagents)

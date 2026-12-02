@@ -115,6 +115,14 @@ USER root
 COPY agents-entrypoint /usr/local/bin/agents-entrypoint
 ENTRYPOINT ["agents-entrypoint"]
 
+# Codex wrapper, ahead of the real /usr/local/bin/codex on PATH. Under Rosetta
+# (this amd64 image on Apple Silicon) Codex's own sandbox cannot install its
+# seccomp filter, so the wrapper probes it and, only if it is broken, runs
+# codex with sandbox_mode="danger-full-access" — i.e. Codex's internal sandbox
+# OFF, relying on the container as the sandbox. See docker-sandbox/codex-wrapper.
+COPY docker-sandbox/codex-wrapper /opt/agents/bin/codex
+ENV PATH=/opt/agents/bin:${PATH}
+
 # ---------------------------------------------------------------------------
 # final: the selected variant plus the agent CLIs. Last, so a CLI refresh never
 # re-runs anything above it (in particular the CASA download).

@@ -220,7 +220,9 @@ Inside the container:
 
 ```bash
 claude --dangerously-skip-permissions
-codex --dangerously-bypass-approvals-and-sandbox   # --yolo for short
+# --yolo for short. Disables Codex's approvals AND its internal sandbox; OK only
+# because the container is the sandbox. Never run this on the host.
+codex --dangerously-bypass-approvals-and-sandbox
 ```
 
 One-shot (non-interactive) from the host — `runDocker` passes extra arguments
@@ -228,6 +230,8 @@ through as the container command:
 
 ```bash
 cd /path/to/project
+# The dangerous flags below are acceptable only because runDocker runs the agent
+# inside the container; never use them for agents running directly on the host.
 /path/to/docker-agents/runDocker claude --dangerously-skip-permissions -p "your task here"
 /path/to/docker-agents/runDocker codex exec --skip-git-repo-check \
   --dangerously-bypass-approvals-and-sandbox "your task here"
@@ -350,6 +354,32 @@ Notes:
   AppArmor (Ubuntu 23.10+ also gates unprivileged userns via
   `kernel.apparmor_restrict_unprivileged_userns`).
 
+### Codex in the CASA image on Apple Silicon (Rosetta)
+
+The CASA image is linux/amd64, so on Apple Silicon every process in it runs
+under Rosetta. Rosetta cannot install seccomp filters for x86-64 processes:
+any `seccomp(SECCOMP_SET_MODE_FILTER)` call fails with `EINVAL`, even a trivial
+allow-all filter. bubblewrap itself works (the profile above does its job), but
+Codex then installs its own seccomp filter and panics:
+
+```text
+error applying Linux sandbox restrictions: Sandbox(SeccompInstall(Seccomp(Os { code: 22, ... "Invalid argument" })))
+```
+
+No container flag can fix this. The CASA image therefore puts a small wrapper,
+`docker-sandbox/codex-wrapper`, at `/opt/agents/bin/codex`, ahead of the real
+binary on `PATH`. Once per container it probes `codex sandbox linux -- true`:
+
+- probe passes (e.g. the CASA image on a real x86-64 host): codex runs unchanged
+- probe fails (Rosetta): codex runs with `sandbox_mode="danger-full-access"`,
+  i.e. **Codex's internal sandbox off**; an explicit `-s/--sandbox` mode is
+  replaced with a one-line warning on stderr. Approval prompts are unaffected.
+
+This is acceptable only because the container is the sandbox (non-root, only
+`/workspace` and `agent-home` mounted). The plain image runs natively (arm64)
+and keeps Codex's sandbox; nothing is set in `~/.codex/config.toml`, which both
+images share. To call the real binary directly: `/usr/local/bin/codex`.
+
 ## Updating Claude Code, Codex and Antigravity in the image
 
 The CLIs are baked into the image at build time—updating them on the host does
@@ -383,6 +413,7 @@ This directory is meant to be committed to a public repo. Keep it that way:
 | Symptom | Cause / fix |
 |---|---|
 | `--dangerously-skip-permissions cannot be used with root/sudo privileges` | Container running as root. Rebuild the image (it must contain `USER node`) and make sure nothing overrides the user (`docker run -u ...`). |
+| `SeccompInstall(... Invalid argument)` panic, or codex shell commands fail, in the CASA image on Apple Silicon | Rosetta cannot install seccomp filters. Images built after this fix route codex through `docker-sandbox/codex-wrapper`, which disables Codex's internal sandbox only when it is broken; rebuild with `./updateDocker --casa`. See "Codex in the CASA image on Apple Silicon". |
 | `bwrap: No permissions to create a new namespace` (codex tools fail; plain chat works) | Container started without the custom seccomp profile. Start a **fresh** container via `runDocker` (it applies `docker-sandbox/codex-userns-seccomp.json`); see "The seccomp profile" above. |
 | `path is not shared from the host and is not known to Docker` | Docker Desktop only: the project, `docker-agents` directory, or another bind-mount path is outside the file-sharing roots. Add it in Docker Desktop → Settings → Resources → File sharing (and never bind-mount `~/.claude`/`~/.codex` — use the named-volume seeding instead). |
 | Interactive claude shows "Select login method" | The `agent-home` volume was deleted or not mounted. Repeat the container login (step 2). |

@@ -12,7 +12,7 @@ image (adds the ALMA Pipeline edition of CASA; linux/amd64 only).
 - `updateDocker [--casa|--all]` — build the image(s) and refresh the agent CLIs
 - `runDocker [--casa]` — start a built image with the current directory at `/workspace`
 - `seedCasaData` — (CASA image) copy the host's `~/.casa/data` into the agent home once
-- `docker-sandbox/` — seccomp profile needed by Codex's nested Linux sandbox
+- `docker-sandbox/` — seccomp profile needed by Codex's nested Linux sandbox, and `codex-wrapper`, which the CASA image uses to switch that sandbox off where Rosetta breaks it
 
 Agent configuration and skills to install by hand once the image is built and
 Claude Code/Codex have been started (they live in the persistent agent home):

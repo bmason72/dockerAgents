@@ -19,32 +19,27 @@ with the outcome.
   `install.sh` (check first which file agy reads, probably
   `~/.gemini/GEMINI.md`). Then rebuild (`./updateDocker --all`, and re-export
   the SIFs for Apptainer) and run `./smokeTest`.
-- **A2 (2026-12-06, optional) Check rootless Podman on the Linux box.** Run
-  the block below there and give the output to an agent. Best result: you have
-  subuid/subgid entries (or an admin adds one line to each of `/etc/subuid`
-  and `/etc/subgid`, plus the `uidmap` package); then normal rootless Podman
-  works with `runDocker` as is. Without them, only a fragile single-UID mode
-  is possible; the 2026-12-06 assessment advises against it.
+- **A2 (2026-12-06, optional) Rootless Podman on the Linux box: ask the
+  admin.** Probe results (2026-12-06): no subuid/subgid entries (the only
+  blocker); `newuidmap`/`newgidmap` installed with file capabilities; user
+  namespaces, `/dev/net/tun`, kernel 5.14 (RHEL 9.7), cgroup2 with `memory` and
+  `pids` delegated (so do not set `AGENTS_CPUS` there) are all fine; home is
+  NFS; Podman not installed. Ask the admin for: (1) a subuid/subgid range, e.g.
+  `usermod --add-subuids 100000-165535 --add-subgids 100000-165535 <user>`;
+  (2) `dnf install podman`; (3) a persistent local directory you own for
+  container storage (not NFS, not the cleaned `/tmp` or `/var/tmp`). Then:
+  1. `~/.config/containers/storage.conf`:
+     ```toml
+     [storage]
+     driver = "overlay"
+     rootless_storage_path = "/local/<user>/containers/storage"
+     ```
+  2. Copy the amd64 tar from `apptainer-export/` (written by
+     `updateDocker --apptainer`) and run `podman load -i my-claude.tar`.
+  3. `AGENTS_ENGINE=podman ./runDocker`, then `AGENTS_ENGINE=podman ./smokeTest`.
 
-  ```bash
-  echo "== subuid/subgid (an entry means normal rootless Podman can work)"
-  grep "^$(id -un):" /etc/subuid /etc/subgid || echo "none"
-  echo "== newuidmap/newgidmap (need setuid or file capabilities)"
-  for b in newuidmap newgidmap; do p=$(command -v $b) && ls -l "$p" && { getcap "$p" 2>/dev/null; true; } || echo "$b: not installed"; done
-  echo "== unprivileged user namespaces (want uid=0)"
-  unshare -Ur id; cat /proc/sys/user/max_user_namespaces
-  echo "== /dev/net/tun (pasta networking)"
-  ls -l /dev/net/tun
-  echo "== kernel (5.13+ gives native rootless overlay storage)"
-  uname -r
-  echo "== home filesystem (nfs = put Podman storage elsewhere) and local disk candidates"
-  stat -f -c %T "$HOME"; df -hT /tmp /var/tmp /scratch /local 2>/dev/null
-  echo "== cgroups (want cgroup2fs, and memory + pids in your controllers)"
-  stat -f -c %T /sys/fs/cgroup
-  cat "/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers" 2>/dev/null || echo "no delegated user cgroup"
-  echo "== podman already present?"
-  command -v podman && podman --version
-  ```
+  No code changes are needed. If the admin says no, stay with Apptainer; the
+  single-UID Podman mode was assessed as not worth its fragility.
 - **A3 (2026-12-06, optional) Decide on egress control.** Design discussed but
   not built: an egress proxy, reached through a Unix socket, with modes
   `public` (block local network) and `allowlist` (host-name regexes), working

@@ -34,3 +34,7 @@ id_ed25519*
 /DOCKER.md
 
 
+
+# Apptainer export tarballs and converted images.
+apptainer-export/
+sif/

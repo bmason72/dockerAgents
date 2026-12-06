@@ -10,6 +10,7 @@ image (adds the ALMA Pipeline edition of CASA; linux/amd64 only).
 - `Dockerfile` — multi-stage (BuildKit): Node 22, the agent CLIs (Claude Code, Codex, `agy`), and uv (plus
   rg/fd/jq/sqlite3); `VARIANT=casa` adds CASA 6.6.6-18 with ALMA Pipeline 2025.1.0.37
 - `updateDocker [--casa|--all]` — build the image(s) and refresh the agent CLIs
+- `updateDocker --apptainer`, `AGENTS_ENGINE=apptainer runDocker` — Linux hosts with Apptainer only: see [DOCKER-AGENTS.md](DOCKER-AGENTS.md#apptainer-linux-host-without-docker)
 - `runDocker [--casa]` — start a built image with the current directory at `/workspace`
 - `seedCasaData` — (CASA image) copy the host's `~/.casa/data` into the agent home once
 - `git-hooks/pre-commit` — image-wide hook (`core.hooksPath`): gitleaks scans staged changes in every repo, then the repo's own pre-commit hook runs

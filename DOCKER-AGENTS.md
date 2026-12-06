@@ -321,6 +321,50 @@ copied from the host.
   it with `uv venv`. uv's cache and interpreters are keyed by platform and
   coexist in the volume.
 
+## Apptainer (Linux host without Docker)
+
+For a Linux host that has only Apptainer (no root, no subuid), build on a
+machine with Docker and convert the exported image there. The Dockerfile
+cannot be built by Apptainer.
+
+1. **Build host:** `./updateDocker --apptainer [--casa|--all]` builds the
+   linux/amd64 image(s) and writes `<name>.tar` (via `docker save`) into
+   `apptainer-export/`. The plain image is built under the local tag
+   `my-claude-amd64`, so a native `my-claude` is not overwritten, and exported
+   as `my-claude`. With `AGENTS_APPTAINER_REGISTRY=ghcr.io/USER` it pushes
+   `ghcr.io/USER/<name>:<tag>` instead (needs registry login; the tarball route
+   needs none and works for private images).
+2. **Copy** the export directory to the Linux host (`rsync -a --progress
+   apptainer-export/ host:path/to/docker-agents/apptainer-export/`).
+3. **Linux host:** `./updateDocker --apptainer [--casa|--all]` (or
+   `AGENTS_ENGINE=apptainer`) runs `apptainer build --force` into
+   `sif/<name>.sif`, replacing the old SIF only if the build succeeds, then
+   checks the installed versions with `apptainer exec`.
+4. **Run:** `AGENTS_ENGINE=apptainer ./runDocker [--casa] [command]`. If neither
+   docker nor podman is installed, apptainer is auto-detected.
+
+Variables: `AGENTS_APPTAINER_REGISTRY`, `AGENTS_APPTAINER_TAG` (default
+`latest`), `AGENTS_APPTAINER_EXPORT_DIR` (default `./apptainer-export`; set the
+same value on both hosts if the paths differ), `AGENTS_SIF_DIR` (default
+`./sif`), `AGENTS_APPTAINER_PLATFORM` (default `linux/amd64`),
+`AGENTS_APPTAINER_HOME` (below).
+
+**Disk space.** Converting the CASA image needs about three times its size in
+scratch space. Point `APPTAINER_TMPDIR` and `APPTAINER_CACHEDIR` at local disk
+(for example a directory on `/export/data_1`), not an NFS home or a small
+`/tmp`; `updateDocker` creates, exports and prints them. It also prints `df -h`
+for the SIF directory and the temp directory before building.
+
+**Persistence.** There is no named volume. `runDocker` bind-mounts a host
+directory (`AGENTS_APPTAINER_HOME`, default `$HOME/.agent-home-apptainer`) at
+`/home/node`, so credentials, uv's cache and CASA data persist there. Do the
+Claude, Codex and agy logins once inside it as in the steps above.
+`seedCasaData` does not apply; copy `~/.casa/data` into
+`$AGENTS_APPTAINER_HOME/.casa/data` instead. Containment uses `--compat` when
+the installed Apptainer supports it, else `--containall`. The seccomp and
+/proc-unmask options are Docker/Podman-only and are not applied, so Codex's
+nested sandbox and agy's terminal sandbox may not work as under Docker.
+
 ## The seccomp profile (codex's sandbox inside the container)
 
 Codex runs its command/file tools inside its own bubblewrap sandbox, which

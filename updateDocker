@@ -6,6 +6,8 @@
 #   updateDocker          # plain image (Claude Code, Codex, uv), host-native platform
 #   updateDocker --casa   # CASA image, always linux/amd64
 #   updateDocker --all    # both
+#   updateDocker --apptainer [--casa|--all]
+#                         # for hosts without Docker (see "Apptainer" below)
 #
 # Environment (all optional):
 #   AGENTS_IMAGE           plain image name (default: my-claude)
@@ -14,6 +16,38 @@
 #   AGENTS_PULL=1          also refresh the Node base image
 #   CLAUDE_CODE_VERSION, CODEX_VERSION, CASA_VERSION, CASA_PIPELINE_VERSION,
 #   CASA_DOWNLOAD_URL      pass through to the Dockerfile build args
+#   AGENTS_ENGINE          docker, podman or apptainer (default: first of docker,
+#                          podman, apptainer found on PATH)
+#
+# Apptainer (Linux host without Docker, no root). Two hosts are involved:
+#   1. Build host (Docker/Podman, e.g. a Mac):  updateDocker --apptainer [--casa|--all]
+#      builds linux/amd64 images and exports them (tarball, or registry push).
+#   2. Linux host (Apptainer only):             updateDocker --apptainer [--casa|--all]
+#      (or AGENTS_ENGINE=apptainer) converts the export into .sif files.
+#   Then start with AGENTS_ENGINE=apptainer ./runDocker [--casa].
+# Export mode uses the plain image under the local tag '<name>-amd64' so a
+# native 'my-claude' image is never overwritten; it is exported as '<name>'.
+# Variables (all optional):
+#   AGENTS_APPTAINER_REGISTRY   e.g. ghcr.io/USER. If set, export mode tags and
+#                               pushes <REG>/<name>:<TAG> and SIF mode pulls
+#                               docker://<REG>/<name>:<TAG>. If unset, the
+#                               tarball route is used (default, preferred: no
+#                               registry credentials, works for private images).
+#   AGENTS_APPTAINER_TAG        registry tag (default: latest)
+#   AGENTS_APPTAINER_EXPORT_DIR where 'docker save' writes, and SIF mode reads,
+#                               <name>.tar (default: ./apptainer-export next to
+#                               this script). Copy it to the Linux host (rsync or
+#                               scp) and set the same variable there if the path
+#                               differs.
+#   AGENTS_SIF_DIR              where .sif files go (default: ./sif next to this
+#                               script; runDocker uses the same default)
+#   AGENTS_APPTAINER_PLATFORM   platform for export builds (default: linux/amd64)
+#   APPTAINER_CACHEDIR, APPTAINER_TMPDIR
+#                               honoured by Apptainer itself; if set they are
+#                               created, exported and printed. CASA conversions
+#                               need about 3x the image size of scratch space:
+#                               point these at local disk (e.g. a directory on
+#                               /export/data_1), not an NFS home or a small /tmp.
 #
 # Why the CASA layer stays cached: the Dockerfile installs CASA in an earlier
 # stage than the agent CLIs. Each run passes a fresh AGENTS_CLI_REFRESH,
@@ -25,27 +59,77 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 DO_PLAIN=1
 DO_CASA=0
-case "${1:-}" in
-  "")      ;;
-  --casa)  DO_PLAIN=0; DO_CASA=1 ;;
-  --all)   DO_CASA=1 ;;
-  *)
-    echo "Usage: ${0##*/} [--casa|--all]" >&2
-    exit 2
-    ;;
-esac
+DO_APPTAINER=0
+SEEN_VARIANT=0
+usage() {
+  echo "Usage: ${0##*/} [--apptainer] [--casa|--all]" >&2
+  exit 2
+}
+for arg in "$@"; do
+  case "$arg" in
+    --apptainer) [ "$DO_APPTAINER" = 0 ] || usage; DO_APPTAINER=1 ;;
+    --casa) [ "$SEEN_VARIANT" = 0 ] || usage; SEEN_VARIANT=1; DO_PLAIN=0; DO_CASA=1 ;;
+    --all)  [ "$SEEN_VARIANT" = 0 ] || usage; SEEN_VARIANT=1; DO_CASA=1 ;;
+    *) usage ;;
+  esac
+done
 
 ENGINE="${AGENTS_ENGINE:-}"
 if [ -z "$ENGINE" ]; then
   if command -v docker >/dev/null 2>&1; then ENGINE=docker
   elif command -v podman >/dev/null 2>&1; then ENGINE=podman
+  elif command -v apptainer >/dev/null 2>&1; then ENGINE=apptainer
   else
-    echo "Neither docker nor podman found on PATH (set AGENTS_ENGINE to override)." >&2
+    echo "None of docker, podman or apptainer found on PATH (set AGENTS_ENGINE to override)." >&2
     exit 1
   fi
 fi
 
+# MODE: docker (build and verify an image), export (docker/podman + --apptainer:
+# build and export for Apptainer) or sif (Apptainer: convert an export to .sif).
+case "$(basename -- "$ENGINE")" in
+  apptainer*) MODE=sif ;;
+  *) if [ "$DO_APPTAINER" = 1 ]; then MODE="export"; else MODE=docker; fi ;;
+esac
+
+PLAIN_NAME="${AGENTS_IMAGE:-my-claude}"
+CASA_NAME="${AGENTS_CASA_IMAGE:-my-claude-casa}"
+APPTAINER_REGISTRY="${AGENTS_APPTAINER_REGISTRY:-}"
+APPTAINER_TAG="${AGENTS_APPTAINER_TAG:-latest}"
+EXPORT_DIR="${AGENTS_APPTAINER_EXPORT_DIR:-$SCRIPT_DIR/apptainer-export}"
+SIF_DIR="${AGENTS_SIF_DIR:-$SCRIPT_DIR/sif}"
+APPTAINER_PLATFORM="${AGENTS_APPTAINER_PLATFORM:-linux/amd64}"
+
 UPDATE_TOKEN="$(date -u +%Y%m%dT%H%M%SZ)"
+
+# In-container version check, shared by docker run and apptainer exec.
+# $1 is the variant (plain or casa).
+# shellcheck disable=SC2016  # expansion happens in the container shell
+CHECK='
+    if [ "$1" = casa ] && [ -z "${CASA_VERSION:-}" ]; then
+      echo "error: CASA image but CASA_VERSION is not set in the environment" >&2
+      exit 1
+    fi
+    claude --version
+    codex --version
+    printf "agy %s\n" "$(agy --version)"
+    printf "uv %s (%s)\n" "$(uv --version | cut -d" " -f2)" "$(uname -m)"
+    if [ -n "${CASA_VERSION:-}" ]; then
+      printf "CASA %s, ALMA Pipeline %s\n" "$CASA_VERSION" "$CASA_PIPELINE_VERSION"
+      test -x "$(command -v casa)"
+      test -d /opt/casa/lib/py/lib/python3.10/site-packages/pipeline
+    fi
+  '
+
+# apptainer_compat_flag: --compat if this Apptainer has it, else --containall.
+apptainer_compat_flag() {
+  local help
+  help="$("$ENGINE" exec --help 2>&1 || true)"
+  case "$help" in
+    *--compat*) echo --compat ;;
+    *)          echo --containall ;;
+  esac
+}
 
 # build_image <variant> <image> <platform or empty>
 build_image() {
@@ -82,17 +166,7 @@ build_image() {
   local -a run_args=(run --rm)
   [ -n "$platform" ] && run_args+=(--platform "$platform")
   # An explicit command replaces CMD but still goes through the CASA entrypoint.
-  run_args+=("$image" sh -c '
-    claude --version
-    codex --version
-    printf "agy %s\n" "$(agy --version)"
-    printf "uv %s (%s)\n" "$(uv --version | cut -d" " -f2)" "$(uname -m)"
-    if [ -n "${CASA_VERSION:-}" ]; then
-      printf "CASA %s, ALMA Pipeline %s\n" "$CASA_VERSION" "$CASA_PIPELINE_VERSION"
-      test -x "$(command -v casa)"
-      test -d /opt/casa/lib/py/lib/python3.10/site-packages/pipeline
-    fi
-  ')
+  run_args+=("$image" sh -c "$CHECK" sh "$variant")
 
   echo
   echo "Installed versions in '$image':"
@@ -100,8 +174,98 @@ build_image() {
   echo
 }
 
-[ "$DO_PLAIN" = 1 ] && build_image plain "${AGENTS_IMAGE:-my-claude}" "${AGENTS_PLATFORM:-}"
-[ "$DO_CASA" = 1 ] && build_image casa "${AGENTS_CASA_IMAGE:-my-claude-casa}" linux/amd64
+# export_image <local_tag> <logical_name>: push to the registry, or save a tarball.
+export_image() {
+  local local_tag="$1" logical="$2"
+  if [ -n "$APPTAINER_REGISTRY" ]; then
+    echo "Pushing '$local_tag' to $APPTAINER_REGISTRY/$logical:$APPTAINER_TAG..."
+    "$ENGINE" tag "$local_tag" "$APPTAINER_REGISTRY/$logical:$APPTAINER_TAG"
+    "$ENGINE" push "$APPTAINER_REGISTRY/$logical:$APPTAINER_TAG"
+  else
+    mkdir -p "$EXPORT_DIR"
+    echo "Saving '$local_tag' to $EXPORT_DIR/$logical.tar..."
+    "$ENGINE" save -o "$EXPORT_DIR/$logical.tar.partial" "$local_tag"
+    mv -f "$EXPORT_DIR/$logical.tar.partial" "$EXPORT_DIR/$logical.tar"
+    du -h "$EXPORT_DIR/$logical.tar"
+  fi
+}
 
-echo "Normal ./runDocker starts reuse these images and do not rebuild or download anything."
-echo "Credentials, uv's cache and CASA data remain in '${AGENTS_HOME_VOLUME:-agent-home}'."
+# sif_image <variant> <logical_name>: convert an export to <sifdir>/<name>.sif.
+sif_image() {
+  local variant="$1" logical="$2" src out compat
+  local -a build_args=(build --force)
+  if [ -n "$APPTAINER_REGISTRY" ]; then
+    src="docker://$APPTAINER_REGISTRY/$logical:$APPTAINER_TAG"
+    build_args+=(--arch amd64)
+  else
+    src="docker-archive://$EXPORT_DIR/$logical.tar"
+    if [ ! -f "$EXPORT_DIR/$logical.tar" ]; then
+      echo "Missing $EXPORT_DIR/$logical.tar. Run '${0##*/} --apptainer' on the build host" >&2
+      echo "and copy the export directory here (or set AGENTS_APPTAINER_EXPORT_DIR)." >&2
+      exit 1
+    fi
+  fi
+  out="$SIF_DIR/$logical.sif"
+  mkdir -p "$SIF_DIR"
+  echo "Disk space (sif dir, then ${APPTAINER_TMPDIR:-/tmp}):"
+  df -h "$SIF_DIR" "${APPTAINER_TMPDIR:-/tmp}"
+  echo "Building $out ($variant) from $src..."
+  "$ENGINE" "${build_args[@]}" "$out.new" "$src"
+  mv -f "$out.new" "$out"
+
+  compat="$(apptainer_compat_flag)"
+  echo
+  echo "Installed versions in '$out':"
+  "$ENGINE" exec "$compat" "$out" sh -c "$CHECK" sh "$variant"
+  echo
+}
+
+case "$MODE" in
+  docker)
+    [ "$DO_PLAIN" = 1 ] && build_image plain "$PLAIN_NAME" "${AGENTS_PLATFORM:-}"
+    [ "$DO_CASA" = 1 ] && build_image casa "$CASA_NAME" linux/amd64
+    echo "Normal ./runDocker starts reuse these images and do not rebuild or download anything."
+    echo "Credentials, uv's cache and CASA data remain in '${AGENTS_HOME_VOLUME:-agent-home}'."
+    ;;
+  export)
+    if [ "$DO_PLAIN" = 1 ]; then
+      build_image plain "$PLAIN_NAME-amd64" "$APPTAINER_PLATFORM"
+      export_image "$PLAIN_NAME-amd64" "$PLAIN_NAME"
+    fi
+    if [ "$DO_CASA" = 1 ]; then
+      build_image casa "$CASA_NAME" linux/amd64
+      export_image "$CASA_NAME" "$CASA_NAME"
+    fi
+    echo
+    if [ -n "$APPTAINER_REGISTRY" ]; then
+      echo "Pushed to $APPTAINER_REGISTRY (tag '$APPTAINER_TAG')."
+      echo "On the Linux host (set the same AGENTS_APPTAINER_REGISTRY), run:"
+    else
+      echo "Exported to $EXPORT_DIR."
+      echo "Copy it to the Linux host, e.g.:"
+      echo "  rsync -a --progress $EXPORT_DIR/ host:/path/to/docker-agents/apptainer-export/"
+      echo "(set AGENTS_APPTAINER_EXPORT_DIR there if the path differs), then run there:"
+    fi
+    nextflag=""
+    if [ "$DO_CASA" = 1 ]; then
+      if [ "$DO_PLAIN" = 1 ]; then nextflag=" --all"; else nextflag=" --casa"; fi
+    fi
+    echo "  ./updateDocker --apptainer$nextflag"
+    ;;
+  sif)
+    for v in APPTAINER_CACHEDIR APPTAINER_TMPDIR; do
+      if [ -n "${!v:-}" ]; then
+        mkdir -p "${!v}"
+        # shellcheck disable=SC2163  # indirect: export the variable named by $v
+        export "$v"
+        echo "$v=${!v}"
+      fi
+    done
+    [ "$DO_PLAIN" = 1 ] && sif_image plain "$PLAIN_NAME"
+    [ "$DO_CASA" = 1 ] && sif_image casa "$CASA_NAME"
+    echo "SIF files are in $SIF_DIR."
+    echo "Persistence under Apptainer is a host bind-mounted home directory"
+    echo "('${AGENTS_APPTAINER_HOME:-$HOME/.agent-home-apptainer}', AGENTS_APPTAINER_HOME), not a Docker named volume."
+    echo "Start with: AGENTS_ENGINE=apptainer ./runDocker [--casa]  (or just ./runDocker if auto-detected)"
+    ;;
+esac

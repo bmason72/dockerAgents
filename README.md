@@ -6,6 +6,10 @@ rather than being bind-mounted from the host. Two images are available from one
 Dockerfile: a **plain** image (native architecture) and an optional **CASA**
 image (adds the ALMA Pipeline edition of CASA; linux/amd64 only).
 
+The plain image is smaller than the with-CASAS image and its first build is faster. On Apple 
+silicon, the plain image also runs faster, because it does not use Rosetta. Linux hosts that 
+have only Apptainer can run either image.
+
 - **Setup and usage guide:** [DOCKER-AGENTS.md](DOCKER-AGENTS.md)
 - `Dockerfile` — multi-stage (BuildKit): Node 22, the agent CLIs (Claude Code, Codex, `agy`), and uv (plus
   rg/fd/jq/sqlite3); `VARIANT=casa` adds CASA 6.6.6-18 with ALMA Pipeline 2025.1.0.37

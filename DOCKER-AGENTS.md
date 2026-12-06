@@ -296,6 +296,8 @@ protocol suffixes and duplicate host ports are rejected before anything runs.
 
 ## Container security model
 
+Background on the non-obvious problems (bwrap, root, YOLO mode, Rosetta, `/proc`, Apptainer networking): [docs/container-pitfalls.md](docs/container-pitfalls.md).
+
 - The engine is a normal rootful daemon (Docker Desktop runs it in its Linux
   VM). The container itself is non-root (`node`, uid 1000, no sudo): a
   "non-root container", not "rootless Docker". It has its own PID namespace

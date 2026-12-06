@@ -4,3 +4,4 @@
 !git-hooks
 !git-hooks/**
 !docker-sandbox/codex-wrapper
+!docker-sandbox/agents-environment.md

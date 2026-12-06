@@ -36,6 +36,8 @@ check() {
   fi
 }
 
+check "agent environment note" "Your environment" "$RUN" head -1 /etc/agents-environment.md
+
 check "codex bwrap sandbox" BWRAP_OK "$RUN" bash -c \
   'b=$(find /usr/local/lib/node_modules/@openai/codex -name bwrap | head -1); "$b" --unshare-user --unshare-net --ro-bind / / --dev /dev --proc /proc true && echo BWRAP_OK'
 

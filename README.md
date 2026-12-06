@@ -1,13 +1,13 @@
 # docker-agents
 
-Run Claude Code, OpenAI Codex and the Google Antigravity CLI (`agy`) inside a Docker or Podman container. Agent
+Run Claude Code, OpenAI Codex and the Google Antigravity CLI (`agy`) inside a Docker, Podman or Apptainer container. Agent
 authentication and uv's Python cache persist in a named `agent-home` volume
 rather than being bind-mounted from the host. Two images are available from one
 Dockerfile: a **plain** image (native architecture) and an optional **CASA**
 image (adds the ALMA Pipeline edition of CASA; linux/amd64 only).
 
-The plain image is smaller than the with-CASAS image and its first build is faster. On Apple 
-silicon, the plain image also runs faster, because it does not use Rosetta. Linux hosts that 
+The plain image is smaller than the CASA image and its first build is faster. On Apple
+silicon, the plain image also runs faster, because it does not use Rosetta. Linux hosts that
 have only Apptainer can run either image.
 
 - **Setup and usage guide:** [DOCKER-AGENTS.md](DOCKER-AGENTS.md)
@@ -96,29 +96,11 @@ CASA release. Both images share the `agent-home` volume (credentials, uv cache).
 A project `.venv` built in one image will not run in the other when the
 architectures differ (arm64 vs amd64); recreate it with `uv venv`.
 
-## Updating Claude Code and Codex
+## Updating and logins
 
-Run `./updateDocker` again. Its fresh cache token reruns the npm installation.
-Credentials remain in the separate named volume. To intentionally refresh the
-Node base as well, run `AGENTS_PULL=1 ./updateDocker`. The CASA layer sits
-before the CLI layer, so it stays cached unless the base or CASA args change.
-
-## Opening wrapped OAuth login links
-
-When logging in to `agy` or `claude` inside the container, the TUI hard-wraps
-the long OAuth URL across multiple terminal lines, so pasting it directly into
-a browser often breaks or truncates it. Copy just the wrapped URL text from the
-terminal, then run this on the **host** to strip whitespace/line breaks, print the
-reassembled URL and open it in your browser:
-
-```bash
-# macOS
-openurl() { local u; u=$(tr -d '[:space:]'); case "$u" in https://*) echo "$u"; open -- "$u";; *) echo "not an https:// URL" >&2;; esac; }
-pbpaste | openurl
-# then for the other end (pasting back into the terminal)
-pbpaste | tr -d '[:space:]' | pbcopy -
-
-# Linux (Wayland: wl-paste; X11: xclip -o -selection clipboard, or xsel -ob)
-openurl() { local u; u=$(tr -d '[:space:]'); case "$u" in https://*) echo "$u"; xdg-open "$u";; *) echo "not an https:// URL" >&2;; esac; }
-wl-paste | openurl
-```
+Run `./updateDocker` again to refresh Claude Code, Codex and `agy` in the
+image; credentials stay in the `agent-home` volume. One-time logins, the
+wrapped OAuth URL helper, `AGENTS_*` options, security notes and
+troubleshooting are in [DOCKER-AGENTS.md](DOCKER-AGENTS.md). Background on
+non-obvious design choices is in
+[docs/container-pitfalls.md](docs/container-pitfalls.md).

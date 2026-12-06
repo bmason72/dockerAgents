@@ -196,6 +196,10 @@ ENV UV_CACHE_DIR=/home/node/.cache/uv \
 # CLI or CASA layers. It links agent-config (if mounted at /opt/agent-config)
 # into the persistent home and creates ~/.casa/data (harmless without CASA).
 COPY --chmod=0755 agents-entrypoint /usr/local/bin/agents-entrypoint
+# What an agent needs to know about this container. agent-config's CLAUDE.md,
+# AGENTS.md (and agy rules) point here only if the file exists, so bare
+# installs (e.g. TACC) are unaffected.
+COPY --chmod=0644 docker-sandbox/agents-environment.md /etc/agents-environment.md
 ENTRYPOINT ["agents-entrypoint"]
 
 # Claude Code refuses --dangerously-skip-permissions as root. The node image's

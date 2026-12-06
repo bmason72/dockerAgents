@@ -39,22 +39,35 @@ All scripts accept these optional environment variables:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `AGENTS_ENGINE` | auto-detect | `docker` or `podman` |
+| `AGENTS_ENGINE` | auto-detect | `docker`, `podman` or `apptainer` (see "Apptainer") |
 | `AGENTS_IMAGE` | `my-claude` | plain image name to build/run |
 | `AGENTS_CASA_IMAGE` | `my-claude-casa` | CASA image name (`--casa`) |
 | `AGENTS_HOME_VOLUME` | `agent-home` | named volume mounted at `/home/node` |
 | `AGENTS_PLATFORM` | host's own | plain image platform; optional override, e.g. `linux/amd64`. The CASA image is always `linux/amd64` |
 | `AGENTS_CASA_HOME` | `~/.casa` | host CASA directory read by `seedCasaData` |
 | `AGENTS_ALLOW_HOME` | unset | set to `1` to override the mount guard (`$HOME`, its parents, system and credential directories) |
-| `AGENTS_PORTS` | none | space-separated `HOST:CONTAINER` ports published on the host's `127.0.0.1` only; see "Publishing ports" |
+| `AGENTS_PORTS` | none | Docker/Podman only: space-separated `HOST:CONTAINER` ports published on the host's `127.0.0.1` only; see "Publishing ports" |
 | `AGENTS_NETWORK` | engine default | container network; `none` for offline work |
 | `AGENTS_PIDS_LIMIT` | `4096` | max processes in the container; `""` for no limit |
 | `AGENTS_PULL` | `0` | set to `1` for `updateDocker` to refresh the Node base too (may rebuild CASA) |
 | `AGENTS_SECCOMP` | bundled profile | seccomp profile path for `runDocker`; set to `""` to use the engine default |
+| `AGENTS_UNMASK_PROC` | `1` | unmask `/proc` (`systempaths=unconfined`, Podman `unmask=ALL`) so agy's terminal sandbox can mount its procfs; `0` keeps the masking, and agy then retries each command unsandboxed (slow). Exposes kernel-wide `/proc` files of the engine VM; safe only because the agent is non-root with no capabilities |
+| `AGENTS_CONFIG_DIR` | `../agent-config` (next to this repo) | host clone of the agent-config repo, mounted read-only at `/opt/agent-config` by `runDocker`; set to `""` to disable |
+
+## Agent config (skills, CLAUDE.md, subagents)
+
+Keep a host clone of the `agent-config` repo next to `docker-agents`
+(`../agent-config`), or point `AGENTS_CONFIG_DIR` at it. `runDocker` mounts it
+read-only at `/opt/agent-config`, and the entrypoint runs its
+`install.sh --quiet` on every start, which links the skills, `CLAUDE.md` and
+subagents into the persistent home (`~/.claude`, `~/.codex`). Edit on the host
+and commit/push there; the container cannot modify the repo. Without the mount
+(for example under `AGENTS_CONFIG_DIR=""`) the links dangle harmlessly and the
+entrypoint skips the install.
 
 ## Why the obvious approaches fail
 
-Three separate traps, each of which looks like a different bug:
+Four separate traps, each of which looks like a different bug:
 
 1. **Mounting `~/.claude` does not carry Claude credentials.** On macOS, Claude
    Code stores its OAuth tokens in the **Keychain**, not in `~/.claude`. There
@@ -77,6 +90,12 @@ Three separate traps, each of which looks like a different bug:
    `--dangerously-skip-permissions cannot be used with root/sudo privileges`.
    Fix: run the container as the built-in non-root `node` user (uid 1000). Its
    home is `/home/node`, which is where the named volume gets mounted.
+
+4. **The host CASA application is not portable into Docker.**
+   `/Applications/CASA.app` contains macOS ARM or Intel binaries, while Docker
+   Desktop runs Linux containers. This image installs NRAO's corresponding
+   Linux CASA pipeline tarball. Only the platform-independent external data in
+   `~/.casa/data` is copied from the host.
 
 ## Step 1 — Build the image
 
@@ -199,7 +218,7 @@ cd /path/to/project
 which runs:
 
 ```bash
-docker run -i -t --rm --cap-drop=ALL --security-opt no-new-privileges --security-opt seccomp=/path/to/docker-agents/docker-sandbox/codex-userns-seccomp.json --pids-limit 4096 -v agent-home:/home/node -v /resolved/path/to/project:/workspace my-claude bash
+docker run -i -t --rm --cap-drop=ALL --security-opt no-new-privileges --security-opt seccomp=/path/to/docker-agents/docker-sandbox/codex-userns-seccomp.json --pids-limit 4096 --security-opt systempaths=unconfined -v /path/to/agent-config:/opt/agent-config:ro -v agent-home:/home/node -v /resolved/path/to/project:/workspace my-claude bash
 ```
 
 - `--cap-drop=ALL` — the container keeps no Linux capabilities
@@ -208,6 +227,11 @@ docker run -i -t --rm --cap-drop=ALL --security-opt no-new-privileges --security
   unprivileged user namespaces**, which codex's bundled bubblewrap sandbox
   needs (see "The seccomp profile" below)
 - `--pids-limit 4096` — a runaway fork bomb can't exhaust the host
+- `--security-opt systempaths=unconfined` — unmasks `/proc` for agy's terminal
+  sandbox (`AGENTS_UNMASK_PROC`); tolerable only because of `--cap-drop=ALL`
+  and the non-root user
+- `-v ...agent-config:/opt/agent-config:ro` — skills and agent instructions
+  (`AGENTS_CONFIG_DIR`), omitted if that directory doesn't exist
 - `-v agent-home:/home/node` — both agents' credentials, settings, history, and
   memory persist here across runs; no env vars or host mounts needed
 - `-v <resolved path>:/workspace` — the project you ran it from (symlinks
@@ -219,7 +243,9 @@ Inside the container:
 
 ```bash
 claude --dangerously-skip-permissions
-codex --dangerously-bypass-approvals-and-sandbox   # --yolo for short
+# --yolo for short. Disables Codex's approvals AND its internal sandbox; OK only
+# because the container is the sandbox. Never run this on the host.
+codex --dangerously-bypass-approvals-and-sandbox
 ```
 
 One-shot (non-interactive) from the host — `runDocker` passes extra arguments
@@ -227,6 +253,8 @@ through as the container command:
 
 ```bash
 cd /path/to/project
+# The dangerous flags below are acceptable only because runDocker runs the agent
+# inside the container; never use them for agents running directly on the host.
 /path/to/docker-agents/runDocker claude --dangerously-skip-permissions -p "your task here"
 /path/to/docker-agents/runDocker codex exec --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox "your task here"
 ```
@@ -254,6 +282,8 @@ protocol suffixes and duplicate host ports are rejected before anything runs.
   from the host. Agents should prefer 8080 for apps meant for that.
 - The app must listen on `0.0.0.0` (or the container's interface), not only
   `127.0.0.1` inside the container, or the published port won't reach it.
+  (Under Apptainer it's the reverse: there is no port publishing and the
+  container shares the host network, so bind to `127.0.0.1`.)
 - Published ports bind only to the host's loopback, not LAN/Tailscale
   interfaces. Any local process or user on the host can still reach them, so
   keep app authentication where appropriate. Publish 9222 (browser debugging)
@@ -281,6 +311,14 @@ protocol suffixes and duplicate host ports are rejected before anything runs.
   codex's write/network guardrails.
 - Runtime hardening, always on: `--cap-drop=ALL`, `--security-opt
   no-new-privileges`, `--pids-limit`. `AGENTS_NETWORK=none` gives offline work.
+- `/proc` is unmasked by default for agy (`AGENTS_UNMASK_PROC=1`). That exposes
+  VM-wide `/proc` files; it is tolerable because the agent has no capabilities
+  (`--cap-drop=ALL`) and is not root. Never combine it with root or `--cap-add`.
+- In the CASA image under Rosetta, `codex-wrapper` turns Codex's own sandbox
+  off (it cannot work there), so the container is codex's only sandbox in that
+  case.
+- Docker/Podman only: under Apptainer none of these flags apply (see
+  "Apptainer").
 - The `agent-home` volume is shared: any project's agent can read all agents'
   credentials and memory and modify hooks and `.bashrc`.
 - `/workspace` includes `.git`. An agent can change `.git/hooks` or
@@ -359,6 +397,57 @@ copied from the host.
   it with `uv venv`. uv's cache and interpreters are keyed by platform and
   coexist in the volume.
 
+## Apptainer (Linux host without Docker)
+
+For a Linux host that has only Apptainer (no root, no subuid), build on a
+machine with Docker and convert the exported image there. The Dockerfile
+cannot be built by Apptainer.
+
+1. **Build host:** `./updateDocker --apptainer [--casa|--all]` builds the
+   linux/amd64 image(s) and writes `<name>.tar` (via `docker save`) into
+   `apptainer-export/`. The plain image is built under the local tag
+   `my-claude-amd64`, so a native `my-claude` is not overwritten, and exported
+   as `my-claude`. With `AGENTS_APPTAINER_REGISTRY=ghcr.io/USER` it pushes
+   `ghcr.io/USER/<name>:<tag>` instead (needs registry login; the tarball route
+   needs none and works for private images).
+2. **Copy** the export directory to the Linux host (`rsync -a --progress
+   apptainer-export/ host:path/to/docker-agents/apptainer-export/`).
+3. **Linux host:** `./updateDocker --apptainer [--casa|--all]` (or
+   `AGENTS_ENGINE=apptainer`) runs `apptainer build --force` into
+   `sif/<name>.sif`, replacing the old SIF only if the build succeeds, then
+   checks the installed versions with `apptainer exec`.
+4. **Run:** `AGENTS_ENGINE=apptainer ./runDocker [--casa] [command]`. If neither
+   docker nor podman is installed, apptainer is auto-detected.
+
+Variables: `AGENTS_APPTAINER_REGISTRY`, `AGENTS_APPTAINER_TAG` (default
+`latest`), `AGENTS_APPTAINER_EXPORT_DIR` (default `./apptainer-export`; set the
+same value on both hosts if the paths differ), `AGENTS_SIF_DIR` (default
+`./sif`), `AGENTS_APPTAINER_PLATFORM` (default `linux/amd64`),
+`AGENTS_APPTAINER_HOME` (below).
+
+**Disk space.** Converting the CASA image needs about three times its size in
+scratch space. Point `APPTAINER_TMPDIR` and `APPTAINER_CACHEDIR` at local disk
+(for example a directory on `/export/data_1`), not an NFS home or a small
+`/tmp`; `updateDocker` creates, exports and prints them. It also prints `df -h`
+for the SIF directory and the temp directory before building.
+
+**Persistence.** There is no named volume. `runDocker` bind-mounts a host
+directory (`AGENTS_APPTAINER_HOME`, default `$HOME/.agent-home-apptainer`) at
+`/home/node`, so credentials, uv's cache and CASA data persist there. Do the
+Claude, Codex and agy logins once inside it as in the steps above.
+`seedCasaData` does not apply; copy `~/.casa/data` into
+`$AGENTS_APPTAINER_HOME/.casa/data` instead. Containment uses `--compat` when
+the installed Apptainer supports it, else `--containall`. The seccomp and
+/proc-unmask options are Docker/Podman-only and are not applied, so Codex's
+nested sandbox and agy's terminal sandbox may not work as under Docker.
+Neither do `--cap-drop`, `no-new-privileges` or `--pids-limit`; Apptainer runs
+as your own unprivileged host user instead.
+
+**Network.** Apptainer uses the host's network directly. `runDocker` rejects
+`AGENTS_PORTS` and `AGENTS_NETWORK` there: nothing needs publishing, and a
+server bound to `0.0.0.0` inside is reachable on the host's LAN interfaces.
+Bind servers to `127.0.0.1` under Apptainer (the opposite of the Docker advice).
+
 ## The seccomp profile (codex's sandbox inside the container)
 
 Codex runs its command/file tools inside its own bubblewrap sandbox, which
@@ -402,6 +491,32 @@ Notes:
   AppArmor (Ubuntu 23.10+ also gates unprivileged userns via
   `kernel.apparmor_restrict_unprivileged_userns`).
 
+### Codex in the CASA image on Apple Silicon (Rosetta)
+
+The CASA image is linux/amd64, so on Apple Silicon every process in it runs
+under Rosetta. Rosetta cannot install seccomp filters for x86-64 processes:
+any `seccomp(SECCOMP_SET_MODE_FILTER)` call fails with `EINVAL`, even a trivial
+allow-all filter. bubblewrap itself works (the profile above does its job), but
+Codex then installs its own seccomp filter and panics:
+
+```text
+error applying Linux sandbox restrictions: Sandbox(SeccompInstall(Seccomp(Os { code: 22, ... "Invalid argument" })))
+```
+
+No container flag can fix this. The CASA image therefore puts a small wrapper,
+`docker-sandbox/codex-wrapper`, at `/opt/agents/bin/codex`, ahead of the real
+binary on `PATH`. Once per container it probes `codex sandbox linux -- true`:
+
+- probe passes (e.g. the CASA image on a real x86-64 host): codex runs unchanged
+- probe fails (Rosetta): codex runs with `sandbox_mode="danger-full-access"`,
+  i.e. **Codex's internal sandbox off**; an explicit `-s/--sandbox` mode is
+  replaced with a one-line warning on stderr. Approval prompts are unaffected.
+
+This is acceptable only because the container is the sandbox (non-root, only
+`/workspace` and `agent-home` mounted). The plain image runs natively (arm64)
+and keeps Codex's sandbox; nothing is set in `~/.codex/config.toml`, which both
+images share. To call the real binary directly: `/usr/local/bin/codex`.
+
 ## Updating Claude Code, Codex and Antigravity in the image
 
 The CLIs are baked into the image at build time—updating them on the host does
@@ -425,6 +540,13 @@ This directory is meant to be committed to a public repo. Keep it that way:
 - Never commit `.claude/` or `.codex/` directories (the `.gitignore` here
   covers both) — even `settings.local.json` files without tokens contain
   machine-specific paths, command approvals, and history.
+- The image has gitleaks and a system-wide pre-commit hook
+  (`git-hooks/pre-commit`, via `core.hooksPath` in `/etc/gitconfig`): every
+  commit made in the container is scanned and blocked on a finding. Because
+  `core.hooksPath` hides `.git/hooks`, the hook chains to the repo's own
+  `.git/hooks/pre-commit`; `pre-commit install` refuses while it is set, so
+  run `pre-commit` hooks on the host. Bypass a false positive with a
+  `.gitleaksignore` entry (or `--no-verify`).
 - Credentials only ever live in the `agent-home` **volume**, which is engine
   state on each machine, never in this repo or the image.
 - If you add docs or scripts, use placeholder paths (`/path/to/project`), not
@@ -435,6 +557,7 @@ This directory is meant to be committed to a public repo. Keep it that way:
 | Symptom | Cause / fix |
 |---|---|
 | `--dangerously-skip-permissions cannot be used with root/sudo privileges` | Container running as root. Rebuild the image (it must contain `USER node`) and make sure nothing overrides the user (`docker run -u ...`). |
+| `SeccompInstall(... Invalid argument)` panic, or codex shell commands fail, in the CASA image on Apple Silicon | Rosetta cannot install seccomp filters. Images built after this fix route codex through `docker-sandbox/codex-wrapper`, which disables Codex's internal sandbox only when it is broken; rebuild with `./updateDocker --casa`. See "Codex in the CASA image on Apple Silicon". |
 | `bwrap: No permissions to create a new namespace` (codex tools fail; plain chat works) | Container started without the custom seccomp profile. Start a **fresh** container via `runDocker` (it applies `docker-sandbox/codex-userns-seccomp.json`); see "The seccomp profile" above. |
 | `path is not shared from the host and is not known to Docker` | Docker Desktop only: the project, `docker-agents` directory, or another bind-mount path is outside the file-sharing roots. Add it in Docker Desktop → Settings → Resources → File sharing (and never bind-mount `~/.claude`/`~/.codex` — use the named-volume seeding instead). |
 | Interactive claude shows "Select login method" | The `agent-home` volume was deleted or not mounted. Repeat the container login (step 2). |

@@ -1,2 +1,6 @@
+# Build context allowlist: only what the Dockerfile COPYs.
 *
 !agents-entrypoint
+!git-hooks
+!git-hooks/**
+!docker-sandbox/codex-wrapper

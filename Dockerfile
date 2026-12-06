@@ -43,6 +43,28 @@ RUN set -eux; \
     ln -s /usr/bin/fdfind /usr/local/bin/fd; \
     rm -rf /var/lib/apt/lists/*
 
+# gitleaks (pinned, checksum-verified) and an image-wide git pre-commit hook
+# that scans staged changes in every repo, then chains to the repo's own
+# .git/hooks/pre-commit. Bump GITLEAKS_VERSION and both sums together
+# (sums from the release's gitleaks_<ver>_checksums.txt).
+ARG GITLEAKS_VERSION=8.30.1
+ARG GITLEAKS_SHA256_X64=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+ARG GITLEAKS_SHA256_ARM64=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
+RUN set -eux; \
+    case "$(dpkg --print-architecture)" in \
+        amd64) a=x64;   sum="$GITLEAKS_SHA256_X64" ;; \
+        arm64) a=arm64; sum="$GITLEAKS_SHA256_ARM64" ;; \
+        *) echo "no gitleaks build for this arch" >&2; exit 1 ;; \
+    esac; \
+    f="gitleaks_${GITLEAKS_VERSION}_linux_${a}.tar.gz"; \
+    curl -fsSL -o "/tmp/$f" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$f"; \
+    echo "$sum  /tmp/$f" | sha256sum -c -; \
+    tar -xzf "/tmp/$f" -C /usr/local/bin gitleaks; \
+    rm -f "/tmp/$f"; \
+    gitleaks version
+COPY git-hooks/ /opt/agents/git-hooks/
+RUN git config --system core.hooksPath /opt/agents/git-hooks
+
 # ---------------------------------------------------------------------------
 # plain: nothing beyond common.
 # ---------------------------------------------------------------------------
@@ -109,11 +131,13 @@ USER node
 RUN mkdir -p /home/node/.casa/data
 USER root
 
-# ENTRYPOINT is set here, not in `final`, so only the casa variant has one.
-# `final` is built FROM this stage and inherits it (and the plain variant never
-# sees it).
-COPY --chmod=0755 agents-entrypoint /usr/local/bin/agents-entrypoint
-ENTRYPOINT ["agents-entrypoint"]
+# Codex wrapper, ahead of the real /usr/local/bin/codex on PATH. Under Rosetta
+# (this amd64 image on Apple Silicon) Codex's own sandbox cannot install its
+# seccomp filter, so the wrapper probes it and, only if it is broken, runs
+# codex with sandbox_mode="danger-full-access" — i.e. Codex's internal sandbox
+# OFF, relying on the container as the sandbox. See docker-sandbox/codex-wrapper.
+COPY --chmod=0755 docker-sandbox/codex-wrapper /opt/agents/bin/codex
+ENV PATH=/opt/agents/bin:${PATH}
 
 # ---------------------------------------------------------------------------
 # final: the selected variant plus the agent CLIs. Last, so a CLI refresh never
@@ -146,6 +170,9 @@ RUN set -eux; \
     /usr/local/bin/agy --version
 
 ENV HOME=/home/node
+# agent-config's `install.sh --with-bridge` links agent_bridge.sh etc. into
+# ~/.local/bin (in the agent-home volume); put it on PATH for every shell.
+ENV PATH=/home/node/.local/bin:${PATH}
 
 # uv keeps its wheel cache and its managed CPythons under /home/node, which is
 # the persistent named volume, so both survive container restarts and image
@@ -164,6 +191,12 @@ ENV UV_CACHE_DIR=/home/node/.cache/uv \
     UV_PYTHON_PREFERENCE=only-managed \
     UV_LINK_MODE=copy \
     UV_COMPILE_BYTECODE=1
+
+# Entrypoint for both variants, set last so changing it never invalidates the
+# CLI or CASA layers. It links agent-config (if mounted at /opt/agent-config)
+# into the persistent home and creates ~/.casa/data (harmless without CASA).
+COPY --chmod=0755 agents-entrypoint /usr/local/bin/agents-entrypoint
+ENTRYPOINT ["agents-entrypoint"]
 
 # Claude Code refuses --dangerously-skip-permissions as root. The node image's
 # built-in user is uid 1000.

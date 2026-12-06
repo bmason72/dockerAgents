@@ -10,23 +10,18 @@ image (adds the ALMA Pipeline edition of CASA; linux/amd64 only).
 - `Dockerfile` — multi-stage (BuildKit): Node 22, the agent CLIs (Claude Code, Codex, `agy`), and uv (plus
   rg/fd/jq/sqlite3); `VARIANT=casa` adds CASA 6.6.6-18 with ALMA Pipeline 2025.1.0.37
 - `updateDocker [--casa|--all]` — build the image(s) and refresh the agent CLIs
+- `updateDocker --apptainer`, `AGENTS_ENGINE=apptainer runDocker` — Linux hosts with Apptainer only: see [DOCKER-AGENTS.md](DOCKER-AGENTS.md#apptainer-linux-host-without-docker)
 - `runDocker [--casa]` — start a built image with the current directory at `/workspace`
 - `smokeTest [--offline]` — end-to-end checks of a built image
 - `seedCasaData` — (CASA image) copy the host's `~/.casa/data` into the agent home once
-- `docker-sandbox/` — seccomp profile needed by Codex's nested Linux sandbox
+- `git-hooks/pre-commit` — image-wide hook (`core.hooksPath`): gitleaks scans staged changes in every repo, then the repo's own pre-commit hook runs
+- `docker-sandbox/` — seccomp profile needed by Codex's nested Linux sandbox, and `codex-wrapper`, which the CASA image uses to switch that sandbox off where Rosetta breaks it
 
-Agent configuration and skills to install by hand once the image is built and
-Claude Code/Codex have been started (they live in the persistent agent home):
-- `skills/` — copy each skill into `~/.claude/skills/` and `~/.codex/skills/`.
-  `alma-data-skill` is a git submodule tracking its own repository; the others
-  are kept here directly.
-- `claude/` — merge `CLAUDE.md` and `agents/` into `~/.claude/`
-- `codex/` — merge `AGENTS.md` and `agents/` into `~/.codex/`
-
-Clone with `git clone --recurse-submodules`. In an existing clone, run
-`git submodule update --init` to fetch the submodule skills, or
-`git submodule update --init --remote` to move them to their latest upstream
-commits.
+Skills, `CLAUDE.md`/`AGENTS.md` and subagent definitions live in the separate
+private `agent-config` repo, not here. Keep a host clone of it next to this one
+(`../agent-config`, or set `AGENTS_CONFIG_DIR`); `runDocker` mounts it
+read-only at `/opt/agent-config` and the entrypoint runs its `install.sh` on
+every start. See [DOCKER-AGENTS.md](DOCKER-AGENTS.md#agent-config-skills-claudemd-subagents).
 
 The radio-analyst skills (CASA calibration, imaging, MS simulation) ship as a
 Claude Code plugin. Install them inside the container; they persist in the
@@ -116,6 +111,8 @@ reassembled URL and open it in your browser:
 # macOS
 openurl() { local u; u=$(tr -d '[:space:]'); case "$u" in https://*) echo "$u"; open -- "$u";; *) echo "not an https:// URL" >&2;; esac; }
 pbpaste | openurl
+# then for the other end (pasting back into the terminal)
+pbpaste | tr -d '[:space:]' | pbcopy -
 
 # Linux (Wayland: wl-paste; X11: xclip -o -selection clipboard, or xsel -ob)
 openurl() { local u; u=$(tr -d '[:space:]'); case "$u" in https://*) echo "$u"; xdg-open "$u";; *) echo "not an https:// URL" >&2;; esac; }

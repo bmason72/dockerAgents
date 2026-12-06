@@ -1,0 +1,23 @@
+#!/bin/sh
+# Image-wide git pre-commit hook (core.hooksPath in /etc/gitconfig points here).
+# 1. Scan the staged changes with gitleaks; block the commit on a finding.
+# 2. Then run the repository's own .git/hooks/pre-commit, if any, since
+#    core.hooksPath otherwise hides it.
+# Bypass for a false positive: git commit --no-verify (or add a .gitleaksignore entry).
+set -u
+
+if command -v gitleaks >/dev/null 2>&1; then
+  if ! gitleaks git --pre-commit --staged --redact --no-banner --log-level warn; then
+    echo "pre-commit: gitleaks found a possible secret in the staged changes; commit blocked." >&2
+    echo "pre-commit: fix it, or for a false positive add a .gitleaksignore entry / use --no-verify." >&2
+    exit 1
+  fi
+else
+  echo "pre-commit: gitleaks not found; secret scan skipped." >&2
+fi
+
+repo_hook="$(git rev-parse --git-common-dir)/hooks/pre-commit"
+if [ -x "$repo_hook" ]; then
+  exec "$repo_hook" "$@"
+fi
+exit 0

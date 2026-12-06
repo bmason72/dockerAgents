@@ -47,6 +47,14 @@ else
   echo "SKIP  claude, agy, codex model checks (--offline)"
 fi
 
+ENGINE_NAME="$(basename -- "${AGENTS_ENGINE:-$(command -v docker || command -v podman || command -v apptainer || echo docker)}")"
+case "$ENGINE_NAME" in
+  apptainer*)
+    echo "SKIP  published port (Apptainer uses the host network)"
+    if [ "$fails" -eq 0 ]; then echo "All checks passed."; else echo "$fails check(s) failed."; exit 1; fi
+    exit 0 ;;
+esac
+
 # Port publishing: serve on 0.0.0.0:8080 in the container (self-stops after
 # 20s), fetch from the host's 127.0.0.1:18080.
 AGENTS_PORTS="18080:8080" "$RUN" timeout 20 python3 -m http.server 8080 --bind 0.0.0.0 >/dev/null 2>&1 </dev/null &

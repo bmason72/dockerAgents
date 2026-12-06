@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# codex wrapper for the CASA image (installed as /opt/agents/bin/codex, ahead of
+# the real /usr/local/bin/codex on PATH).
+#
+# Why: on Apple Silicon the CASA image is linux/amd64 and runs under Rosetta.
+# Rosetta cannot install seccomp filters for x86-64 processes (every
+# seccomp(SET_MODE_FILTER) fails with EINVAL), so Codex's own Linux sandbox
+# (bubblewrap + seccomp) panics on every shell command it runs.
+#
+# What: probe once per container whether Codex's sandbox works. If it does (e.g.
+# the same image on a real x86-64 host), run codex unchanged. If it does not,
+# run codex with its sandbox disabled. Approval prompts are left alone.
+#
+# SECURITY: "danger-full-access" below turns OFF Codex's internal sandbox, so
+# Codex commands can touch anything the container can. This is acceptable only
+# because the container itself is the sandbox (non-root user, only /workspace
+# and the agent-home volume mounted). Do not copy this wrapper to a host.
+set -euo pipefail
+
+REAL_CODEX=/usr/local/bin/codex
+PROBE_CACHE=/tmp/.codex-sandbox-probe
+
+# Debug/subcommands that exercise the sandbox directly: never rewrite these.
+case "${1:-}" in
+  sandbox) exec "$REAL_CODEX" "$@" ;;
+esac
+
+if [ ! -f "$PROBE_CACHE" ]; then
+  if (cd /tmp && "$REAL_CODEX" sandbox linux -- true) >/dev/null 2>&1; then
+    echo ok >"$PROBE_CACHE"
+  else
+    echo broken >"$PROBE_CACHE"
+  fi
+fi
+[ "$(cat "$PROBE_CACHE")" = ok ] && exec "$REAL_CODEX" "$@"
+
+# Sandbox is broken here: replace any explicit sandbox mode with
+# danger-full-access (see SECURITY above), or add one via -c if none was given.
+args=()
+explicit=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -s|--sandbox)
+      [ "${2:-}" != danger-full-access ] &&
+        echo "codex-wrapper: '--sandbox ${2:-}' unavailable under Rosetta; using danger-full-access (container is the sandbox)" >&2
+      args+=("$1" danger-full-access); explicit=1; shift 2 || shift ;;
+    --sandbox=*)
+      [ "${1#*=}" != danger-full-access ] &&
+        echo "codex-wrapper: '$1' unavailable under Rosetta; using danger-full-access (container is the sandbox)" >&2
+      args+=(--sandbox=danger-full-access); explicit=1; shift ;;
+    --dangerously-bypass-approvals-and-sandbox|--yolo)
+      args+=("$1"); explicit=1; shift ;;
+    *)
+      args+=("$1"); shift ;;
+  esac
+done
+
+if [ "$explicit" = 1 ]; then
+  exec "$REAL_CODEX" "${args[@]}"
+fi
+# No sandbox flag given: override the config default. danger-full-access is
+# safe only because the container is the sandbox (see SECURITY above).
+exec "$REAL_CODEX" -c 'sandbox_mode="danger-full-access"' "${args[@]}"

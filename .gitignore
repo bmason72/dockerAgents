@@ -40,3 +40,9 @@ id_ed25519*
 *mine.md
 *Mine
 /DOCKER.md
+
+
+
+# Apptainer export tarballs and converted images.
+apptainer-export/
+sif/

@@ -12,14 +12,15 @@
 # /workspace. Set AGENTS_ALLOW_HOME=1 to override.
 #
 # Configuration (all optional, via environment variables):
-#   AGENTS_ENGINE       container engine: docker or podman (default: auto-detect)
+#   AGENTS_ENGINE       container engine: docker, podman or apptainer
+#                       (default: first of docker, podman, apptainer on PATH)
 #   AGENTS_IMAGE        plain image name (default: my-claude)
 #   AGENTS_CASA_IMAGE   CASA image name, used with --casa (default: my-claude-casa)
 #   AGENTS_HOME_VOLUME  named volume mounted at /home/node (default: agent-home)
 #   AGENTS_PLATFORM     plain image platform (default: the host's own); the
 #                       --casa image always runs as linux/amd64
 #   AGENTS_ALLOW_HOME   set to 1 to override the mount guard above
-#   AGENTS_PORTS        space-separated HOST:CONTAINER ports to publish on the
+#   AGENTS_PORTS        (docker/podman) space-separated HOST:CONTAINER ports to publish on the
 #                       host's 127.0.0.1 only (default: none)
 #   AGENTS_NETWORK      container network, e.g. "none" for offline work
 #                       (default: the engine's default network)
@@ -28,6 +29,17 @@
 #   AGENTS_SECCOMP      seccomp profile path; set to the empty string to use
 #                       the engine's default profile (which blocks codex's
 #                       bubblewrap sandbox — see DOCKER-AGENTS.md)
+#   AGENTS_UNMASK_PROC  1 (default) unmasks /proc so agy's terminal sandbox can
+#                       mount its own procfs; 0 keeps the engine's masking
+#                       (agy then retries every command unsandboxed, slowly)
+#   AGENTS_CONFIG_DIR   host clone of the agent-config repo, mounted read-only
+#                       at /opt/agent-config (default: ../agent-config next to
+#                       this script); set to the empty string to disable
+#   AGENTS_SIF_DIR      (apptainer) directory holding <image>.sif, built by
+#                       'updateDocker --apptainer' (default: ./sif next to this script)
+#   AGENTS_APPTAINER_HOME  (apptainer) host directory used as /home/node
+#                       (default: $HOME/.agent-home-apptainer; created if missing).
+#                       Replaces the Docker named volume.
 #
 # Usage:
 #   runDocker                   # interactive bash in the plain image
@@ -56,25 +68,32 @@ ENGINE="${AGENTS_ENGINE:-}"
 if [ -z "$ENGINE" ]; then
   if command -v docker >/dev/null 2>&1; then ENGINE=docker
   elif command -v podman >/dev/null 2>&1; then ENGINE=podman
+  elif command -v apptainer >/dev/null 2>&1; then ENGINE=apptainer
   else
-    echo "Neither docker nor podman found on PATH (set AGENTS_ENGINE to override)." >&2
+    echo "None of docker, podman or apptainer found on PATH (set AGENTS_ENGINE to override)." >&2
     exit 1
   fi
 fi
 case "${ENGINE##*/}" in
-  docker|podman) ;;
-  *) echo "AGENTS_ENGINE must be docker or podman (got '$ENGINE')." >&2; exit 1 ;;
+  docker|podman|apptainer*) ;;
+  *) echo "AGENTS_ENGINE must be docker, podman or apptainer (got '$ENGINE')." >&2; exit 1 ;;
 esac
 
+IMAGE_IS_CASA=""
 if [ "${1:-}" = "--casa" ]; then
   shift
   IMAGE="${AGENTS_CASA_IMAGE:-my-claude-casa}"
+  IMAGE_IS_CASA=1
   PLATFORM="linux/amd64"
 else
   IMAGE="${AGENTS_IMAGE:-my-claude}"
   PLATFORM="${AGENTS_PLATFORM:-}"
 fi
 VOLUME="${AGENTS_HOME_VOLUME:-agent-home}"
+case "$(basename -- "$ENGINE")" in
+  apptainer*) USE_APPTAINER=1 ;;
+  *)          USE_APPTAINER=0 ;;
+esac
 
 # /workspace is a read-write bind mount of the current directory; refuse
 # directories that would hand the agents far more than one project.
@@ -102,6 +121,16 @@ if [ -n "$reason" ] && [ "${AGENTS_ALLOW_HOME:-0}" != 1 ]; then
   echo "(Set AGENTS_ALLOW_HOME=1 to override.)" >&2
   exit 1
 fi
+
+# apptainer_compat_flag: --compat if this Apptainer has it, else --containall.
+apptainer_compat_flag() {
+  local help
+  help="$("$ENGINE" exec --help 2>&1 || true)"
+  case "$help" in
+    *--compat*) echo --compat ;;
+    *)          echo --containall ;;
+  esac
+}
 
 # Docker's default seccomp profile plus unprivileged user namespaces, which
 # codex's bundled bubblewrap sandbox needs ("bwrap: No permissions to create
@@ -139,6 +168,55 @@ if [ "${AGENTS_NETWORK:-}" = none ] && [ "${#ports[@]}" -gt 0 ]; then
   exit 1
 fi
 
+# agy runs each shell command in its own sandbox (user + pid namespaces), which
+# mounts a fresh procfs. The kernel refuses that ("sbox: mount proc: operation
+# not permitted") while the engine's masked/read-only /proc paths are overmounted,
+# so every command fails and agy retries it unsandboxed after a slow extra model
+# turn (30-60 s under Rosetta). Unmasking /proc fixes it. SECURITY: this exposes
+# the normally-masked kernel-wide /proc files (kcore, sysrq-trigger, /proc/sys,
+# timer_list ...) of the engine's VM to the container. The agent runs as non-root
+# with no capabilities, so the harmful ones are unusable; some VM-wide kernel
+# info becomes readable. Do not combine with root or added capabilities.
+# Docker spells it systempaths=unconfined, Podman unmask=ALL. Approved by the
+# user 2026-12-02 (no supported way to disable agy's terminal sandbox exists).
+UNMASK_PROC="${AGENTS_UNMASK_PROC:-1}"
+
+# agent-config repo (skills, CLAUDE.md, subagents), mounted read-only; the
+# entrypoint runs its install.sh. Empty AGENTS_CONFIG_DIR disables the mount.
+CONFIG_DIR="${AGENTS_CONFIG_DIR-$SCRIPT_DIR/../agent-config}"
+CONFIG_ABS=""
+if [ -n "$CONFIG_DIR" ]; then
+  if [ -d "$CONFIG_DIR" ]; then
+    CONFIG_ABS="$(cd -- "$CONFIG_DIR" && pwd -P)"
+  else
+    echo "runDocker: AGENTS_CONFIG_DIR '$CONFIG_DIR' not found; continuing without agent-config." >&2
+  fi
+fi
+
+if [ "$USE_APPTAINER" = 1 ]; then
+  # The seccomp and /proc-unmask options below are Docker/Podman-only and are
+  # skipped under Apptainer.
+  SIF="${AGENTS_SIF_DIR:-$SCRIPT_DIR/sif}/$(basename -- "$IMAGE").sif"
+  if [ ! -f "$SIF" ]; then
+    echo "runDocker: $SIF not found. Build it with '${SCRIPT_DIR}/updateDocker --apptainer${IMAGE_IS_CASA:+ --casa}'." >&2
+    exit 1
+  fi
+  AHOME="${AGENTS_APPTAINER_HOME:-$HOME/.agent-home-apptainer}"
+  mkdir -p "$AHOME"
+  # Apptainer shares the host network: nothing to publish, and AGENTS_NETWORK,
+  # AGENTS_PORTS and the docker hardening flags do not apply.
+  if [ "${#ports[@]}" -gt 0 ] || [ -n "${AGENTS_NETWORK:-}" ]; then
+    echo "runDocker: AGENTS_PORTS/AGENTS_NETWORK are not supported under Apptainer (it uses the host network; bind servers to 127.0.0.1)." >&2
+    exit 1
+  fi
+  aargs=(exec "$(apptainer_compat_flag)" --home "$AHOME:/home/node" --bind "$here:/workspace" --pwd /workspace)
+  if [ -n "$CONFIG_ABS" ]; then aargs+=(--bind "$CONFIG_ABS:/opt/agent-config:ro"); fi
+  # Calling agents-entrypoint explicitly replicates the Docker ENTRYPOINT.
+  aargs+=("$SIF" agents-entrypoint)
+  if [ "$#" -gt 0 ]; then aargs+=("$@"); else aargs+=(bash); fi
+  exec "$ENGINE" "${aargs[@]}"
+fi
+
 args=(run -i --rm --cap-drop=ALL --security-opt no-new-privileges)
 # Allocate a TTY only when there is one, so `runDocker <cmd>` works in scripts.
 if [ -t 0 ] && [ -t 1 ]; then args+=(-t); fi
@@ -146,6 +224,13 @@ if [ -n "$PLATFORM" ]; then args+=(--platform "$PLATFORM"); fi
 if [ -n "$SECCOMP" ]; then args+=(--security-opt "seccomp=$SECCOMP"); fi
 if [ -n "$PIDS" ]; then args+=(--pids-limit "$PIDS"); fi
 if [ -n "${AGENTS_NETWORK:-}" ]; then args+=(--network "$AGENTS_NETWORK"); fi
+if [ "$UNMASK_PROC" = 1 ]; then
+  case "$(basename -- "$ENGINE")" in
+    podman*) args+=(--security-opt unmask=ALL) ;;
+    *)       args+=(--security-opt systempaths=unconfined) ;;
+  esac
+fi
+if [ -n "$CONFIG_ABS" ]; then args+=(-v "$CONFIG_ABS":/opt/agent-config:ro); fi
 for p in ${ports[@]+"${ports[@]}"}; do
   args+=(--publish "127.0.0.1:$p")
   echo "runDocker: publishing 127.0.0.1:${p%%:*} -> container ${p##*:}" >&2

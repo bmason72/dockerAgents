@@ -49,6 +49,10 @@ All scripts accept these optional environment variables:
 | `AGENTS_PORTS` | none | Docker/Podman only: space-separated `HOST:CONTAINER` ports published on the host's `127.0.0.1` only; see "Publishing ports" |
 | `AGENTS_NETWORK` | engine default | container network; `none` for offline work |
 | `AGENTS_PIDS_LIMIT` | `4096` | max processes in the container; `""` for no limit |
+| `AGENTS_MEMORY` | none | Docker/Podman only: memory cap, e.g. `8g`. Above the cap the kernel kills processes in the container |
+| `AGENTS_CPUS` | none | Docker/Podman only: CPU cap, e.g. `4` or `2.5` |
+| `AGENTS_INIT` | `1` | Docker/Podman only: `--init` runs a tiny init as PID 1 that reaps zombie processes; `0` disables it |
+| `AGENTS_WORKSPACE_READONLY` | `0` | `1` mounts `/workspace` read-only, e.g. for review or audit runs |
 | `AGENTS_PULL` | `0` | set to `1` for `updateDocker` to refresh the Node base too (may rebuild CASA) |
 | `AGENTS_SECCOMP` | bundled profile | seccomp profile path for `runDocker`; set to `""` to use the engine default |
 | `AGENTS_UNMASK_PROC` | `1` | unmask `/proc` (`systempaths=unconfined`, Podman `unmask=ALL`) so agy's terminal sandbox can mount its procfs; `0` keeps the masking, and agy then retries each command unsandboxed (slow). Exposes kernel-wide `/proc` files of the engine VM; safe only because the agent is non-root with no capabilities |
@@ -236,8 +240,11 @@ docker run -i -t --rm --cap-drop=ALL --security-opt no-new-privileges --security
   memory persist here across runs; no env vars or host mounts needed
 - `-v <resolved path>:/workspace` — the project you ran it from (symlinks
   resolved, so the guard checks what is really mounted)
-- `-t` is added only when stdin/stdout are terminals; `--network` and
-  `--publish` appear only when `AGENTS_NETWORK` / `AGENTS_PORTS` are set
+- `--init` — a tiny init as PID 1 reaps zombie processes (`AGENTS_INIT=0`
+  disables it)
+- `-t` is added only when stdin/stdout are terminals; `--network`,
+  `--publish`, `--memory` and `--cpus` appear only when `AGENTS_NETWORK`,
+  `AGENTS_PORTS`, `AGENTS_MEMORY` and `AGENTS_CPUS` are set
 
 Inside the container:
 
@@ -313,6 +320,11 @@ Background on the non-obvious problems (bwrap, root, YOLO mode, Rosetta, `/proc`
   codex's write/network guardrails.
 - Runtime hardening, always on: `--cap-drop=ALL`, `--security-opt
   no-new-privileges`, `--pids-limit`. `AGENTS_NETWORK=none` gives offline work.
+  Optional: `AGENTS_MEMORY` and `AGENTS_CPUS` cap resources, and
+  `AGENTS_WORKSPACE_READONLY=1` keeps the agent from changing the project.
+  Bind mounts do not get `nosuid,nodev` (Docker's `-v` has no such option), but
+  `no-new-privileges` already makes setuid files useless, and without
+  `CAP_MKNOD` the agent cannot create device files.
 - `/proc` is unmasked by default for agy (`AGENTS_UNMASK_PROC=1`). That exposes
   VM-wide `/proc` files; it is tolerable because the agent has no capabilities
   (`--cap-drop=ALL`) and is not root. Never combine it with root or `--cap-add`.
@@ -442,7 +454,9 @@ Claude, Codex and agy logins once inside it as in the steps above.
 the installed Apptainer supports it, else `--containall`. The seccomp and
 /proc-unmask options are Docker/Podman-only and are not applied, so Codex's
 nested sandbox and agy's terminal sandbox may not work as under Docker.
-Neither do `--cap-drop`, `no-new-privileges` or `--pids-limit`; Apptainer runs
+Neither do `--cap-drop`, `no-new-privileges`, `--pids-limit` or `--init`, and
+`runDocker` rejects `AGENTS_MEMORY` / `AGENTS_CPUS` there
+(`AGENTS_WORKSPACE_READONLY` does work); Apptainer runs
 as your own unprivileged host user instead.
 
 **Network.** Apptainer uses the host's network directly. `runDocker` rejects

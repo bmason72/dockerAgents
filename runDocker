@@ -26,6 +26,12 @@
 #                       (default: the engine's default network)
 #   AGENTS_PIDS_LIMIT   max processes in the container (default: 4096; set to
 #                       the empty string for no limit)
+#   AGENTS_MEMORY       (docker/podman) memory cap, e.g. 8g (default: none)
+#   AGENTS_CPUS         (docker/podman) CPU cap, e.g. 4 or 2.5 (default: none)
+#   AGENTS_INIT         (docker/podman) 1 (default) runs a tiny init as PID 1
+#                       that reaps zombie processes; 0 disables it
+#   AGENTS_WORKSPACE_READONLY  1 mounts /workspace read-only, e.g. for review
+#                       runs (default: 0, read-write)
 #   AGENTS_SECCOMP      seccomp profile path; set to the empty string to use
 #                       the engine's default profile (which blocks codex's
 #                       bubblewrap sandbox — see DOCKER-AGENTS.md)
@@ -145,6 +151,25 @@ if [ -n "$PIDS" ] && ! [[ "$PIDS" =~ ^[1-9][0-9]*$ ]]; then
   exit 1
 fi
 
+# Optional resource caps (Docker/Podman). Unset means no cap.
+MEMORY="${AGENTS_MEMORY:-}"
+if [ -n "$MEMORY" ] && ! [[ "$MEMORY" =~ ^[1-9][0-9]*[bkmgBKMG]?$ ]]; then
+  echo "AGENTS_MEMORY must be a size such as 8g or 512m (got '$MEMORY')." >&2
+  exit 1
+fi
+CPUS="${AGENTS_CPUS:-}"
+if [ -n "$CPUS" ] && ! [[ "$CPUS" =~ ^([1-9][0-9]*(\.[0-9]+)?|0\.[0-9]*[1-9][0-9]*)$ ]]; then
+  echo "AGENTS_CPUS must be a positive number such as 4 or 2.5 (got '$CPUS')." >&2
+  exit 1
+fi
+INIT="${AGENTS_INIT:-1}"
+case "$INIT" in 0|1) ;; *) echo "AGENTS_INIT must be 0 or 1 (got '$INIT')." >&2; exit 1 ;; esac
+case "${AGENTS_WORKSPACE_READONLY:-0}" in
+  0) WS_OPT="" ;;
+  1) WS_OPT=":ro" ;;
+  *) echo "AGENTS_WORKSPACE_READONLY must be 0 or 1 (got '$AGENTS_WORKSPACE_READONLY')." >&2; exit 1 ;;
+esac
+
 # AGENTS_PORTS: "HOST:CONTAINER ..." only, each published on 127.0.0.1.
 ports=()
 seen=" "
@@ -209,7 +234,11 @@ if [ "$USE_APPTAINER" = 1 ]; then
     echo "runDocker: AGENTS_PORTS/AGENTS_NETWORK are not supported under Apptainer (it uses the host network; bind servers to 127.0.0.1)." >&2
     exit 1
   fi
-  aargs=(exec "$(apptainer_compat_flag)" --home "$AHOME:/home/node" --bind "$here:/workspace" --pwd /workspace)
+  if [ -n "$MEMORY" ] || [ -n "$CPUS" ]; then
+    echo "runDocker: AGENTS_MEMORY/AGENTS_CPUS are not supported under Apptainer." >&2
+    exit 1
+  fi
+  aargs=(exec "$(apptainer_compat_flag)" --home "$AHOME:/home/node" --bind "$here:/workspace$WS_OPT" --pwd /workspace)
   if [ -n "$CONFIG_ABS" ]; then aargs+=(--bind "$CONFIG_ABS:/opt/agent-config:ro"); fi
   # Calling agents-entrypoint explicitly replicates the Docker ENTRYPOINT.
   aargs+=("$SIF" agents-entrypoint)
@@ -223,6 +252,11 @@ if [ -t 0 ] && [ -t 1 ]; then args+=(-t); fi
 if [ -n "$PLATFORM" ]; then args+=(--platform "$PLATFORM"); fi
 if [ -n "$SECCOMP" ]; then args+=(--security-opt "seccomp=$SECCOMP"); fi
 if [ -n "$PIDS" ]; then args+=(--pids-limit "$PIDS"); fi
+if [ -n "$MEMORY" ]; then args+=(--memory "$MEMORY"); fi
+if [ -n "$CPUS" ]; then args+=(--cpus "$CPUS"); fi
+# A tiny init (Docker's tini, Podman's catatonit) as PID 1 reaps orphaned
+# zombie processes, which otherwise accumulate toward the pids limit.
+if [ "$INIT" = 1 ]; then args+=(--init); fi
 if [ -n "${AGENTS_NETWORK:-}" ]; then args+=(--network "$AGENTS_NETWORK"); fi
 if [ "$UNMASK_PROC" = 1 ]; then
   case "$(basename -- "$ENGINE")" in
@@ -235,7 +269,7 @@ for p in ${ports[@]+"${ports[@]}"}; do
   args+=(--publish "127.0.0.1:$p")
   echo "runDocker: publishing 127.0.0.1:${p%%:*} -> container ${p##*:}" >&2
 done
-args+=(-v "$VOLUME":/home/node -v "$here":/workspace "$IMAGE")
+args+=(-v "$VOLUME":/home/node -v "$here":/workspace"$WS_OPT" "$IMAGE")
 if [ "$#" -gt 0 ]; then args+=("$@"); else args+=(bash); fi
 
 exec "$ENGINE" "${args[@]}"

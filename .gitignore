@@ -3,6 +3,10 @@
 .codex/
 .gemini/
 codex-bridge/
+CLAUDE.local.md
+agent-home/
+.casa/
+junk/
 
 # General local artifacts.
 node_modules/
@@ -27,8 +31,12 @@ id_rsa*
 id_ed25519*
 *.jsonl
 .bash_history
+*_history
+*.p12
+*.pfx
+.netrc
 
 # Personal, untracked files at the repo root.
-/*mine.md
-/*Mine
+*mine.md
+*Mine
 /DOCKER.md

@@ -29,9 +29,9 @@ Notes:
   runs on the host's native architecture, so on Apple Silicon it runs natively;
   the optional **CASA** image is linux/amd64 only and emulated there. See
   "The CASA image" below. Both use the same `agent-home` volume.
-- `runDocker` refuses to run when the current directory is `$HOME` or `/`,
-  because it is mounted read-write at `/workspace`. Set `AGENTS_ALLOW_HOME=1`
-  to override.
+- `runDocker` refuses to mount `$HOME`, its parents, system directories and
+  credential directories (`~/.ssh`, `~/.aws`, `~/.config`, ...) at
+  `/workspace`, which is read-write. Set `AGENTS_ALLOW_HOME=1` to override.
 
 ## Configuration
 
@@ -45,7 +45,10 @@ All scripts accept these optional environment variables:
 | `AGENTS_HOME_VOLUME` | `agent-home` | named volume mounted at `/home/node` |
 | `AGENTS_PLATFORM` | host's own | plain image platform; optional override, e.g. `linux/amd64`. The CASA image is always `linux/amd64` |
 | `AGENTS_CASA_HOME` | `~/.casa` | host CASA directory read by `seedCasaData` |
-| `AGENTS_ALLOW_HOME` | unset | set to `1` to let `runDocker` run from `$HOME` or `/` |
+| `AGENTS_ALLOW_HOME` | unset | set to `1` to override the mount guard (`$HOME`, its parents, system and credential directories) |
+| `AGENTS_PORTS` | none | space-separated `HOST:CONTAINER` ports published on the host's `127.0.0.1` only; see "Publishing ports" |
+| `AGENTS_NETWORK` | engine default | container network; `none` for offline work |
+| `AGENTS_PIDS_LIMIT` | `4096` | max processes in the container; `""` for no limit |
 | `AGENTS_PULL` | `0` | set to `1` for `updateDocker` to refresh the Node base too (may rebuild CASA) |
 | `AGENTS_SECCOMP` | bundled profile | seccomp profile path for `runDocker`; set to `""` to use the engine default |
 
@@ -123,18 +126,18 @@ copies to the *container's* clipboard, which the host can't see.
 Workaround on the **host**: select and copy just the wrapped URL lines from the
 terminal, then strip the embedded line breaks/whitespace and open it directly:
 
+Define the helper once in your host shell (validates `https://`, prints the URL
+before opening it):
+
 ```bash
 # macOS
-pbpaste | tr -d '[:space:]' | xargs open
+openurl() { local u; u=$(tr -d '[:space:]'); case "$u" in https://*) echo "$u"; open -- "$u";; *) echo "not an https:// URL" >&2;; esac; }
+pbpaste | openurl
 
-# Linux (Wayland)
-wl-paste | tr -d '[:space:]' | xargs xdg-open
-
-# Linux (X11)
-xclip -o -selection clipboard | tr -d '[:space:]' | xargs xdg-open
+# Linux (Wayland: wl-paste; X11: xclip -o -selection clipboard, or xsel -ob)
+openurl() { local u; u=$(tr -d '[:space:]'); case "$u" in https://*) echo "$u"; xdg-open "$u";; *) echo "not an https:// URL" >&2;; esac; }
+wl-paste | openurl
 ```
-
-(On X11 with `xsel` instead of `xclip`, use `xsel -ob | tr -d '[:space:]' | xargs xdg-open`.)
 
 Run `./runDocker`, start `claude`, select the Claude subscription login, and
 complete the browser flow. The resulting Linux credential file is written to
@@ -148,9 +151,7 @@ share your host state). Stream a copy into the `agent-home` volume via stdin
 instead:
 
 ```bash
-docker run --rm -i -v agent-home:/home/node my-claude \
-  sh -c 'mkdir -p ~/.codex && cat > ~/.codex/auth.json && chmod 600 ~/.codex/auth.json' \
-  < ~/.codex/auth.json
+docker run --rm -i -v agent-home:/home/node my-claude sh -c 'umask 077; mkdir -p ~/.codex && cat > ~/.codex/auth.json' < ~/.codex/auth.json
 ```
 
 One-time. The volume persists across containers, and codex refreshes its own
@@ -177,9 +178,11 @@ OS keyring or browser, so use one of these:
   key.
 - **Gemini API key:** set `"modelProvider": "gemini"` in
   `~/.gemini/antigravity-cli/settings.json` (inside the container) and pass
-  the key in, for example
-  `docker run ... -e GEMINI_API_KEY ...`, or `export GEMINI_API_KEY=...` in
-  the container shell. The key on its own, without `modelProvider`, has no
+  the key in from the host environment (`docker run -e GEMINI_API_KEY ...`,
+  with the variable already exported on the host), or type it in the container
+  with `read -rs GEMINI_API_KEY && export GEMINI_API_KEY` (never
+  `export GEMINI_API_KEY=...`: bash history lives in the persistent volume).
+  The key on its own, without `modelProvider`, has no
   effect.
 
 Non-interactive use: `agy -p "your task here"`.
@@ -196,19 +199,21 @@ cd /path/to/project
 which runs:
 
 ```bash
-docker run -it --rm \
-  --security-opt seccomp=/path/to/docker-agents/docker-sandbox/codex-userns-seccomp.json \
-  -v agent-home:/home/node \
-  -v "$(pwd)":/workspace \
-  my-claude bash
+docker run -i -t --rm --cap-drop=ALL --security-opt no-new-privileges --security-opt seccomp=/path/to/docker-agents/docker-sandbox/codex-userns-seccomp.json --pids-limit 4096 -v agent-home:/home/node -v /resolved/path/to/project:/workspace my-claude bash
 ```
 
+- `--cap-drop=ALL` — the container keeps no Linux capabilities
+- `--security-opt no-new-privileges` — setuid binaries can't gain privileges
 - `--security-opt seccomp=...` — Docker's default seccomp profile **plus
   unprivileged user namespaces**, which codex's bundled bubblewrap sandbox
   needs (see "The seccomp profile" below)
+- `--pids-limit 4096` — a runaway fork bomb can't exhaust the host
 - `-v agent-home:/home/node` — both agents' credentials, settings, history, and
   memory persist here across runs; no env vars or host mounts needed
-- `-v "$(pwd)":/workspace` — the project you ran it from
+- `-v <resolved path>:/workspace` — the project you ran it from (symlinks
+  resolved, so the guard checks what is really mounted)
+- `-t` is added only when stdin/stdout are terminals; `--network` and
+  `--publish` appear only when `AGENTS_NETWORK` / `AGENTS_PORTS` are set
 
 Inside the container:
 
@@ -223,9 +228,65 @@ through as the container command:
 ```bash
 cd /path/to/project
 /path/to/docker-agents/runDocker claude --dangerously-skip-permissions -p "your task here"
-/path/to/docker-agents/runDocker codex exec --skip-git-repo-check \
-  --dangerously-bypass-approvals-and-sandbox "your task here"
+/path/to/docker-agents/runDocker codex exec --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox "your task here"
 ```
+
+## Publishing ports (web apps, notebooks, browser debugging)
+
+Off by default: no ports are published. `AGENTS_PORTS="8080:8080"` is the
+supported way to make web content viewable on the host's localhost
+(`http://localhost:8080`):
+
+```bash
+AGENTS_PORTS="8080:8080" runDocker
+AGENTS_PORTS="8081:8080" runDocker
+AGENTS_PORTS="3000:3000 5000:5000 5173:5173 7860:7860 8000:8000 8080:8080 8501:8501 8888:8888 5006:5006 9222:9222" runDocker
+```
+
+The last is a broad development set (web servers, Node/React, Flask, Vite,
+Gradio, Streamlit, Jupyter, Bokeh, browser debugging). Format is
+`HOST_PORT:CONTAINER_PORT`, space-separated; interface addresses, ranges,
+protocol suffixes and duplicate host ports are rejected before anything runs.
+
+- Publishing does not affect outbound internet access or networking inside the
+  container. Agents can run web apps and headless browsers and test them
+  in-container with no ports published; publishing is only for a human viewing
+  from the host. Agents should prefer 8080 for apps meant for that.
+- The app must listen on `0.0.0.0` (or the container's interface), not only
+  `127.0.0.1` inside the container, or the published port won't reach it.
+- Published ports bind only to the host's loopback, not LAN/Tailscale
+  interfaces. Any local process or user on the host can still reach them, so
+  keep app authentication where appropriate. Publish 9222 (browser debugging)
+  only when needed: it grants full control of that browser.
+- Mappings are fixed at container launch; changing them means restarting the
+  container. Two containers can't publish the same host port: use
+  `AGENTS_PORTS=""` or different host ports (e.g. `8081:8080`).
+- No image rebuild or macOS firewall change is needed. Works the same with
+  docker and podman. `AGENTS_NETWORK=none` is incompatible with ports.
+
+## Container security model
+
+- The engine is a normal rootful daemon (Docker Desktop runs it in its Linux
+  VM). The container itself is non-root (`node`, uid 1000, no sudo): a
+  "non-root container", not "rootless Docker". It has its own PID namespace
+  and does not see host processes. All containers share one kernel (the Docker
+  Desktop VM's on macOS).
+- The custom seccomp profile adds userns/mount syscalls only so codex's
+  bubblewrap sandbox works (codex-bridge consult/build rely on it: read-only /
+  workspace-write, no network). That is a kernel-attack-surface trade-off,
+  bounded by the VM on macOS. Running as root would not remove the need
+  (the default profile gates those calls on `CAP_SYS_ADMIN`), and Claude
+  refuses `--dangerously-skip-permissions` as root. If you only ever run codex
+  with `--yolo`, you can drop the profile (`AGENTS_SECCOMP=""`) at the cost of
+  codex's write/network guardrails.
+- Runtime hardening, always on: `--cap-drop=ALL`, `--security-opt
+  no-new-privileges`, `--pids-limit`. `AGENTS_NETWORK=none` gives offline work.
+- The `agent-home` volume is shared: any project's agent can read all agents'
+  credentials and memory and modify hooks and `.bashrc`.
+- `/workspace` includes `.git`. An agent can change `.git/hooks` or
+  `.git/config` (`core.fsmonitor`, `core.sshCommand`, aliases), which then run
+  on the **host** the next time you use git there. After running agents on
+  untrusted code, check `git config --local --list` and `.git/hooks`.
 
 ## Python in the container: uv
 
@@ -318,19 +379,16 @@ kernel-attack-surface trade-off), which is a much better trade than running
 codex with the sandbox disabled.
 
 `runDocker` applies the profile by default. To regenerate it (e.g. after moby
-updates its default profile): `python3 docker-sandbox/make-codex-seccomp.py
-docker-sandbox/moby-default-seccomp.json`, or run it with no argument to fetch
-the current moby default from GitHub. `moby-default-seccomp.json` is a pinned
-copy of the default so regeneration works offline.
+updates its default profile): `python3 docker-sandbox/make-codex-seccomp.py`
+reads the vendored `moby-default-seccomp.json` next to it; `--fetch` downloads
+the current (unpinned) moby default from GitHub instead. Refresh the vendored
+copy deliberately and review the diff.
 
-Smoke tests inside a fresh container:
-
-```bash
-unshare -U true && echo userns-ok
-
-"$(find /usr/local/lib/node_modules/@openai/codex -name bwrap | head -1)" \
-  --unshare-user --ro-bind / / true && echo bwrap-ok
-```
+After a rebuild, run `./smokeTest` on the host. It checks codex's bwrap
+sandbox (under cap-drop/no-new-privileges), `claude -p`, `agy -p`, a sandboxed
+`codex exec`, and port publishing (python http.server on `18080:8080`,
+fetched from the host with curl), printing PASS/FAIL for each. `./smokeTest
+--offline` skips the three model-calling checks.
 
 Notes:
 
@@ -380,10 +438,13 @@ This directory is meant to be committed to a public repo. Keep it that way:
 | `bwrap: No permissions to create a new namespace` (codex tools fail; plain chat works) | Container started without the custom seccomp profile. Start a **fresh** container via `runDocker` (it applies `docker-sandbox/codex-userns-seccomp.json`); see "The seccomp profile" above. |
 | `path is not shared from the host and is not known to Docker` | Docker Desktop only: the project, `docker-agents` directory, or another bind-mount path is outside the file-sharing roots. Add it in Docker Desktop → Settings → Resources → File sharing (and never bind-mount `~/.claude`/`~/.codex` — use the named-volume seeding instead). |
 | Interactive claude shows "Select login method" | The `agent-home` volume was deleted or not mounted. Repeat the container login (step 2). |
-| Browser says `Invalid OAuth Request — Missing redirect_uri parameter` | The login URL was truncated while being copied from the wrapped TUI. Copy the full wrapped URL and open it via the clipboard unwrap command in Step 2 (e.g. `pbpaste \| tr -d '[:space:]' \| xargs open` on macOS, or `wl-paste`/`xclip` + `xdg-open` on Linux). |
+| Browser says `Invalid OAuth Request — Missing redirect_uri parameter` | The login URL was truncated while being copied from the wrapped TUI. Copy the full wrapped URL and open it via the clipboard unwrap command in Step 2 (`pbpaste \| openurl` on macOS, `wl-paste \| openurl` on Linux). |
 | Codex auth errors in container | Stale token in the volume. Rerun the step 3 seeding command. |
 | CASA says its measures/data path is missing | Run `./seedCasaData`, or ensure `agent-home` is mounted and start CASA once so it can populate `~/.casa/data`. |
 | `exec format error` starting CASA, or the CASA build fails the amd64 test | The CASA image must be `linux/amd64`; use `updateDocker --casa` / `runDocker --casa`. |
-| `Refusing to mount ... at /workspace` | `runDocker` was started from `$HOME` or `/`. `cd` into a project, or set `AGENTS_ALLOW_HOME=1`. |
+| `Refusing to mount ... at /workspace` | The message names the reason: `$HOME` or a parent, a system directory, or a credential directory such as `~/.ssh` or `~/.config`. `cd` into a project, or set `AGENTS_ALLOW_HOME=1`. |
+| `port is already allocated` | Another container or host process already uses that host port. Pick a different host port (`AGENTS_PORTS="8081:8080"`) or publish none (`AGENTS_PORTS=""`). |
+| App not reachable on a published port | The app is listening on `127.0.0.1` inside the container. Bind it to `0.0.0.0`; also check the mapping was set when the container started (mappings can't be added later). |
+| `Operation not permitted` from a tool needing capabilities | `runDocker` drops all capabilities (`--cap-drop=ALL`). For diagnosis, edit `runDocker` locally to remove it; don't leave it off. |
 | Old versions of Claude Code/Codex in container | Run `./updateDocker` (see "Updating" above). |
 | Permission/labeling errors on the project mount (Fedora/RHEL + podman) | SELinux blocking the bind mount. Run with `AGENTS_ENGINE=podman` and add `:z` to the workspace mount by editing `runDocker`, or relabel the project directory. |

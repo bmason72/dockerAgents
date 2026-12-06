@@ -7,8 +7,9 @@
 # in a named volume shared by both images. See the one-time login steps in
 # DOCKER-AGENTS.md.
 #
-# Refuses to run from $HOME or / (the whole directory would be mounted
-# read-write at /workspace). Set AGENTS_ALLOW_HOME=1 to override.
+# Refuses to mount $HOME, its parents (/, /Users, ...), system directories and
+# credential directories under $HOME (.ssh, .aws, .config, ...) read-write at
+# /workspace. Set AGENTS_ALLOW_HOME=1 to override.
 #
 # Configuration (all optional, via environment variables):
 #   AGENTS_ENGINE       container engine: docker or podman (default: auto-detect)
@@ -17,7 +18,13 @@
 #   AGENTS_HOME_VOLUME  named volume mounted at /home/node (default: agent-home)
 #   AGENTS_PLATFORM     plain image platform (default: the host's own); the
 #                       --casa image always runs as linux/amd64
-#   AGENTS_ALLOW_HOME   set to 1 to allow running from $HOME or /
+#   AGENTS_ALLOW_HOME   set to 1 to override the mount guard above
+#   AGENTS_PORTS        space-separated HOST:CONTAINER ports to publish on the
+#                       host's 127.0.0.1 only (default: none)
+#   AGENTS_NETWORK      container network, e.g. "none" for offline work
+#                       (default: the engine's default network)
+#   AGENTS_PIDS_LIMIT   max processes in the container (default: 4096; set to
+#                       the empty string for no limit)
 #   AGENTS_SECCOMP      seccomp profile path; set to the empty string to use
 #                       the engine's default profile (which blocks codex's
 #                       bubblewrap sandbox — see DOCKER-AGENTS.md)
@@ -26,7 +33,22 @@
 #   runDocker                   # interactive bash in the plain image
 #   runDocker <command>         # run a one-shot command instead of bash
 #   runDocker --casa [command]  # the same, in the CASA image (linux/amd64)
-set -e
+#
+# Examples:
+#   # Default: publish no ports
+#   runDocker
+#
+#   # Publish port 8080 to the host's localhost (for web content a human inspects from the host)
+#   AGENTS_PORTS="8080:8080" runDocker
+#
+#   # Second concurrent container: pick different host ports (or publish none)
+#   AGENTS_PORTS="8081:8080" runDocker
+#
+#   # Broad development port configuration:
+#   # Web servers, Node/React, Flask, Vite, Gradio,
+#   # Streamlit, Jupyter, Bokeh and browser debugging.
+#   AGENTS_PORTS="3000:3000 5000:5000 5173:5173 7860:7860 8000:8000 8080:8080 8501:8501 8888:8888 5006:5006 9222:9222" runDocker
+set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -39,6 +61,10 @@ if [ -z "$ENGINE" ]; then
     exit 1
   fi
 fi
+case "${ENGINE##*/}" in
+  docker|podman) ;;
+  *) echo "AGENTS_ENGINE must be docker or podman (got '$ENGINE')." >&2; exit 1 ;;
+esac
 
 if [ "${1:-}" = "--casa" ]; then
   shift
@@ -50,12 +76,29 @@ else
 fi
 VOLUME="${AGENTS_HOME_VOLUME:-agent-home}"
 
-# /workspace is a read-write bind mount of the current directory; from $HOME or
-# / that would hand the agents everything in it.
+# /workspace is a read-write bind mount of the current directory; refuse
+# directories that would hand the agents far more than one project.
 here="$(pwd -P)"
 home_real="$(cd -- "$HOME" 2>/dev/null && pwd -P || printf '%s' "$HOME")"
-if [ "${AGENTS_ALLOW_HOME:-0}" != 1 ] && { [ "$here" = "$home_real" ] || [ "$here" = / ]; }; then
-  echo "Refusing to mount '$here' at /workspace: cd into a project directory first." >&2
+reason=""
+if [ "$here" = / ] || [ "$here" = "$home_real" ] || [[ "$home_real" == "$here"/* ]]; then
+  reason="it is your home directory or a parent of it"
+fi
+# macOS resolves /var and /etc under /private, but /tmp and /private/var/folders
+# are scratch space: for /private only the exact entries below are blocked.
+case "$here" in
+  /private|/private/etc|/private/var) reason="it is a system directory" ;;
+  /etc|/etc/*|/var|/var/*|/usr|/usr/*|/bin|/bin/*|/sbin|/sbin/*|/lib|/lib/*|\
+  /opt|/opt/*|/boot|/boot/*|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*|\
+  /System|/System/*|/Library|/Library/*) reason="it is a system directory" ;;
+esac
+for d in .ssh .aws .gnupg .kube .config .docker .claude .codex .gemini Library; do
+  case "$here" in
+    "$home_real/$d"|"$home_real/$d"/*) reason="it holds credentials or config (~/$d)" ;;
+  esac
+done
+if [ -n "$reason" ] && [ "${AGENTS_ALLOW_HOME:-0}" != 1 ]; then
+  echo "Refusing to mount '$here' at /workspace: $reason. cd into a project directory first." >&2
   echo "(Set AGENTS_ALLOW_HOME=1 to override.)" >&2
   exit 1
 fi
@@ -66,12 +109,48 @@ fi
 # AGENTS_SECCOMP disables the flag entirely.
 SECCOMP="${AGENTS_SECCOMP-$SCRIPT_DIR/docker-sandbox/codex-userns-seccomp.json}"
 
-args=(run -i --rm)
+# Explicitly empty AGENTS_PIDS_LIMIT means no limit.
+PIDS="${AGENTS_PIDS_LIMIT-4096}"
+if [ -n "$PIDS" ] && ! [[ "$PIDS" =~ ^[1-9][0-9]*$ ]]; then
+  echo "AGENTS_PIDS_LIMIT must be a positive integer or empty (got '$PIDS')." >&2
+  exit 1
+fi
+
+# AGENTS_PORTS: "HOST:CONTAINER ..." only, each published on 127.0.0.1.
+ports=()
+seen=" "
+read -r -a mappings <<< "${AGENTS_PORTS:-}"
+for m in ${mappings[@]+"${mappings[@]}"}; do
+  if ! [[ "$m" =~ ^([1-9][0-9]{0,4}):([1-9][0-9]{0,4})$ ]] ||
+     [ "${BASH_REMATCH[1]}" -gt 65535 ] || [ "${BASH_REMATCH[2]}" -gt 65535 ]; then
+    echo "Invalid AGENTS_PORTS entry '$m': expected HOST_PORT:CONTAINER_PORT (1-65535), e.g. 8080:8080." >&2
+    exit 1
+  fi
+  case "$seen" in
+    *" ${BASH_REMATCH[1]} "*)
+      echo "Invalid AGENTS_PORTS: host port ${BASH_REMATCH[1]} listed twice." >&2
+      exit 1 ;;
+  esac
+  seen+="${BASH_REMATCH[1]} "
+  ports+=("${BASH_REMATCH[1]}:${BASH_REMATCH[2]}")
+done
+if [ "${AGENTS_NETWORK:-}" = none ] && [ "${#ports[@]}" -gt 0 ]; then
+  echo "AGENTS_PORTS cannot be used with AGENTS_NETWORK=none." >&2
+  exit 1
+fi
+
+args=(run -i --rm --cap-drop=ALL --security-opt no-new-privileges)
 # Allocate a TTY only when there is one, so `runDocker <cmd>` works in scripts.
-[ -t 0 ] && [ -t 1 ] && args+=(-t)
-[ -n "$PLATFORM" ] && args+=(--platform "$PLATFORM")
-[ -n "$SECCOMP" ] && args+=(--security-opt "seccomp=$SECCOMP")
-args+=(-v "$VOLUME":/home/node -v "$(pwd)":/workspace "$IMAGE")
+if [ -t 0 ] && [ -t 1 ]; then args+=(-t); fi
+if [ -n "$PLATFORM" ]; then args+=(--platform "$PLATFORM"); fi
+if [ -n "$SECCOMP" ]; then args+=(--security-opt "seccomp=$SECCOMP"); fi
+if [ -n "$PIDS" ]; then args+=(--pids-limit "$PIDS"); fi
+if [ -n "${AGENTS_NETWORK:-}" ]; then args+=(--network "$AGENTS_NETWORK"); fi
+for p in ${ports[@]+"${ports[@]}"}; do
+  args+=(--publish "127.0.0.1:$p")
+  echo "runDocker: publishing 127.0.0.1:${p%%:*} -> container ${p##*:}" >&2
+done
+args+=(-v "$VOLUME":/home/node -v "$here":/workspace "$IMAGE")
 if [ "$#" -gt 0 ]; then args+=("$@"); else args+=(bash); fi
 
 exec "$ENGINE" "${args[@]}"

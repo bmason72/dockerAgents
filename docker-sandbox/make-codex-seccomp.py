@@ -5,9 +5,11 @@ mount syscalls that bubblewrap (Codex CLI's sandbox) needs.
 
 Usage:
     python3 make-codex-seccomp.py [path-to-moby-default.json]
+    python3 make-codex-seccomp.py --fetch
 
-If no argument is given, the current default profile is fetched from the
-moby repo (vendored copy of github.com/moby/profiles).
+If no argument is given, the vendored moby-default-seccomp.json next to this
+script is used. --fetch instead downloads the current default profile from the
+moby repo (unpinned master; review the result before committing).
 
 Why this is safe(-ish): every syscall added here is still gated by kernel
 capability checks. Without CAP_SYS_ADMIN in the *initial* user namespace,
@@ -22,6 +24,7 @@ falls back to plain clone, which we allow), and no capability-gated rule is
 removed — this profile is a strict superset of the default.
 """
 import json
+import os
 import sys
 import urllib.request
 
@@ -57,12 +60,20 @@ EXTRA_RULE = {
 
 
 def main() -> None:
-    if len(sys.argv) > 1:
-        with open(sys.argv[1]) as f:
-            profile = json.load(f)
-    else:
+    if len(sys.argv) > 1 and sys.argv[1] == "--fetch":
+        print(f"warning: fetching unpinned {MOBY_DEFAULT_URL}", file=sys.stderr)
         with urllib.request.urlopen(MOBY_DEFAULT_URL, timeout=30) as r:
             profile = json.load(r)
+    else:
+        src = (sys.argv[1] if len(sys.argv) > 1 else
+               os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "moby-default-seccomp.json"))
+        with open(src) as f:
+            profile = json.load(f)
+
+    # The profile is a deny-by-default allowlist; refuse anything else.
+    assert profile.get("defaultAction") == "SCMP_ACT_ERRNO", \
+        f"unexpected defaultAction {profile.get('defaultAction')!r}"
 
     profile["syscalls"].append(EXTRA_RULE)
 

@@ -11,6 +11,7 @@ image (adds the ALMA Pipeline edition of CASA; linux/amd64 only).
   rg/fd/jq/sqlite3); `VARIANT=casa` adds CASA 6.6.6-18 with ALMA Pipeline 2025.1.0.37
 - `updateDocker [--casa|--all]` — build the image(s) and refresh the agent CLIs
 - `runDocker [--casa]` — start a built image with the current directory at `/workspace`
+- `smokeTest [--offline]` — end-to-end checks of a built image
 - `seedCasaData` — (CASA image) copy the host's `~/.casa/data` into the agent home once
 - `docker-sandbox/` — seccomp profile needed by Codex's nested Linux sandbox
 
@@ -35,6 +36,9 @@ agent home and update with `claude plugin update radio-analyst@radio-analyst`:
 claude plugin marketplace add https://github.com/skunkworks-ra/radio-analyst
 claude plugin install radio-analyst@radio-analyst
 ```
+
+Third-party plugins run with access to `/workspace` and the shared agent home,
+so review upstream changes before `claude plugin update`.
 
 The skills load right away. The plugin's `ms_inspect`/`ms_modify`/`ms_create`
 MCP tools also need [pixi](https://pixi.sh) on `PATH` and a linux/amd64 or
@@ -64,9 +68,14 @@ uv venv --python 3.13
 uv pip install -r requirements.txt
 ```
 
-Normal `runDocker` calls do not rebuild the image. `runDocker` refuses to run
-from `$HOME` or `/`, since that directory would be mounted read-write; set
+Normal `runDocker` calls do not rebuild the image. `runDocker` refuses to mount
+`$HOME`, its parents, system and credential directories read-write; set
 `AGENTS_ALLOW_HOME=1` to override.
+
+No ports are published by default. To view web content on the host's
+localhost, use `AGENTS_PORTS="8080:8080" runDocker`. See "Publishing ports"
+and "Container security model" in [DOCKER-AGENTS.md](DOCKER-AGENTS.md).
+After a rebuild, `./smokeTest` checks the image end to end.
 
 ## CASA image
 
@@ -100,18 +109,15 @@ before the CLI layer, so it stays cached unless the base or CASA args change.
 When logging in to `agy` or `claude` inside the container, the TUI hard-wraps
 the long OAuth URL across multiple terminal lines, so pasting it directly into
 a browser often breaks or truncates it. Copy just the wrapped URL text from the
-terminal, then run one of these on the **host** to strip whitespace/line breaks
-and open the reassembled URL in your browser:
+terminal, then run this on the **host** to strip whitespace/line breaks, print the
+reassembled URL and open it in your browser:
 
 ```bash
 # macOS
-pbpaste | tr -d '[:space:]' | xargs open
+openurl() { local u; u=$(tr -d '[:space:]'); case "$u" in https://*) echo "$u"; open -- "$u";; *) echo "not an https:// URL" >&2;; esac; }
+pbpaste | openurl
 
-# Linux (Wayland)
-wl-paste | tr -d '[:space:]' | xargs xdg-open
-
-# Linux (X11)
-xclip -o -selection clipboard | tr -d '[:space:]' | xargs xdg-open
+# Linux (Wayland: wl-paste; X11: xclip -o -selection clipboard, or xsel -ob)
+openurl() { local u; u=$(tr -d '[:space:]'); case "$u" in https://*) echo "$u"; xdg-open "$u";; *) echo "not an https:// URL" >&2;; esac; }
+wl-paste | openurl
 ```
-
-(On X11 with `xsel` instead of `xclip`, use `xsel -ob | tr -d '[:space:]' | xargs xdg-open`.)

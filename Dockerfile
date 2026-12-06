@@ -112,7 +112,7 @@ USER root
 # ENTRYPOINT is set here, not in `final`, so only the casa variant has one.
 # `final` is built FROM this stage and inherits it (and the plain variant never
 # sees it).
-COPY agents-entrypoint /usr/local/bin/agents-entrypoint
+COPY --chmod=0755 agents-entrypoint /usr/local/bin/agents-entrypoint
 ENTRYPOINT ["agents-entrypoint"]
 
 # ---------------------------------------------------------------------------
@@ -125,18 +125,23 @@ ARG CLAUDE_CODE_VERSION=latest
 ARG CODEX_VERSION=latest
 # updateDocker gives this argument a fresh value to invalidate only this layer.
 ARG AGENTS_CLI_REFRESH=manual-build
-RUN echo "Agent CLI update: ${AGENTS_CLI_REFRESH}"; \
+RUN set -eux; \
+    echo "Agent CLI update: ${AGENTS_CLI_REFRESH}"; \
     npm install -g \
         "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
         "@openai/codex@${CODEX_VERSION}"
 
 # Google Antigravity CLI (`agy`): a native binary (amd64 and arm64) from
-# Google's installer, which verifies its SHA-512 and has no version pin. Its
+# Google's installer. The installer is not pinned (it always fetches the
+# current release) but verifies the binary's SHA-512. It is downloaded to a
+# file first, not piped into bash, so a truncated download never runs. Its
 # own background self-update cannot write here as `node` and would not outlive
 # the --rm container anyway; updateDocker refreshes it with this layer. Its
 # settings and login state go under ~/.gemini, in the persistent volume.
 RUN set -eux; \
-    curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir /usr/local/bin; \
+    curl --proto '=https' --tlsv1.2 -fsSL -o /tmp/agy-install.sh https://antigravity.google/cli/install.sh; \
+    bash /tmp/agy-install.sh --dir /usr/local/bin; \
+    rm -f /tmp/agy-install.sh; \
     rm -rf /root/.cache/antigravity; \
     /usr/local/bin/agy --version
 

@@ -25,6 +25,10 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 DO_PLAIN=1
 DO_CASA=0
+if [ "$#" -gt 1 ]; then
+  echo "Usage: ${0##*/} [--casa|--all]" >&2
+  exit 2
+fi
 case "${1:-}" in
   "")      ;;
   --casa)  DO_PLAIN=0; DO_CASA=1 ;;
@@ -44,6 +48,11 @@ if [ -z "$ENGINE" ]; then
     exit 1
   fi
 fi
+
+case "${ENGINE##*/}" in
+  docker|podman) ;;
+  *) echo "AGENTS_ENGINE must be docker or podman (got '$ENGINE')." >&2; exit 1 ;;
+esac
 
 UPDATE_TOKEN="$(date -u +%Y%m%dT%H%M%SZ)"
 
